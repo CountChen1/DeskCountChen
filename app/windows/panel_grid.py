@@ -65,11 +65,9 @@ JIGGLE_INTERVAL_MS = 50          # 20fps 相位推进
 LAUNCH_DEDUP_SECONDS = 0.5       # 防双击触发两次启动
 MIME_TYPE = "application/x-desktopbox-slots"   # 自研槽位拖拽的 MIME
 
-# v1.5 悬停效果：图标放大到 1.08（以单元格图标中心为基准），名字颜色变亮，
-# 150ms 内缓动（逐帧推进，不是瞬间跳变，避免闪烁/残影）。
-HOVER_SCALE = 1.08
-HOVER_ANIM_MS = 150.0
-HOVER_FRAME_MS = 16
+# v1.5.1 悬停效果（去动画版）：悬停时**只**做静态高亮（名字颜色变亮），
+# 图标不放大、进度不缓动——150ms 逐帧放大会让底部文字跟着颤抖（用户报告
+# 的 Bug 2），因此缩放系数恒为 1.0，悬停切换一律即时生效（见 set_hover_row）。
 
 # 空位占位行的"不可交互"标记由 HOLE_ROLE 承载（见 app/panel_model.py）
 
@@ -81,7 +79,7 @@ class JiggleDelegate(QStyledItemDelegate):
     1. ``HOLE_ROLE`` 空位行 → 什么都不画（保留网格空格）；
     2. 编辑态 → 抖动（±1.2px 平移 + ±2° 旋转）。抖动是"正在重排"的强反馈，
        此时不叠加悬停缩放，避免两个变换互相干扰；
-    3. 悬停进度 > 0 → 自绘图标（放大到 1.08，以图标中心为基准）+ 文字变亮；
+    3. 悬停进度 > 0 → 自绘图标（**不放大**，与常态同尺寸）+ 文字变亮；
     4. 其余 → 走 Qt 原生绘制（行为与 v1.4 完全一致）。
     """
 
@@ -129,7 +127,7 @@ class JiggleDelegate(QStyledItemDelegate):
     def hover_progress(self, option, index: QModelIndex) -> float:
         """该行的悬停进度 0..1。
 
-        主来源是 :meth:`PanelGrid.hover_progress`（150ms 缓动值）；同时兼容
+        主来源是 :meth:`PanelGrid.hover_progress`（即时值，无缓动）；同时兼容
         样式自带的 ``State_MouseOver``（某些平台/Qt 版本会置位）——若样式认为
         悬停而缓动还没起步，直接按 1.0 处理，保证"有 hover 就一定看得出"。
         """
@@ -144,11 +142,15 @@ class JiggleDelegate(QStyledItemDelegate):
         return max(0.0, min(1.0, progress))
 
     def hover_icon_scale(self, progress: float) -> float:
-        """悬停时图标的缩放系数（纯函数，便于单测断言 1.0 → 1.08）。"""
-        return 1.0 + (HOVER_SCALE - 1.0) * max(0.0, min(1.0, float(progress)))
+        """悬停时图标的缩放系数。
+
+        v1.5.1 起恒为 1.0：悬停放大动画会让底部文字颤抖（Bug 2），已彻底
+        去除。保留本方法仅为兼容既有调用方与探针脚本，不做任何缩放。
+        """
+        return 1.0
 
     def _paint_hovered(self, painter, option, index: QModelIndex, progress: float) -> None:
-        """自绘悬停态：图标按 1.08 缩放、文字改用高对比颜色。"""
+        """自绘悬停态：图标不缩放（v1.5.1 已去除放大动画），文字改用高对比颜色做静态高亮。"""
         opt = QStyleOptionViewItem(option)
         self.initStyleOption(opt, index)
         widget = opt.widget
@@ -232,17 +234,15 @@ class PanelGrid(QListView):
         self.delegate.grid = self
         self.setItemDelegate(self.delegate)
 
-        # -- v1.5 悬停状态（图标 1.08 缩放 + 名字变亮，150ms 缓动） ----------
-        # setMouseTracking：无按键时也要收到 MouseMove，否则悬停无法跟随
+        # -- 悬停状态（静态高亮，无动画） ------------------------------------
+        # setMouseTracking：无按键时也要收到 MouseMove，否则悬停无法跟随。
+        # v1.5.1：150ms 缓动定时器（_hover_timer/_hover_tick）已随放大动画
+        # 一并移除——逐帧重绘是底部文字颤抖的直接原因。
         self.setMouseTracking(True)
         self.viewport().setMouseTracking(True)
         self.viewport().setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         self._hover_row = -1
         self._hover_progress: dict[int, float] = {}
-        self._hover_last = time.monotonic()
-        self._hover_timer = QTimer(self)
-        self._hover_timer.setInterval(HOVER_FRAME_MS)
-        self._hover_timer.timeout.connect(self._hover_tick)
         self.normal_text_color = QColor("#1F2430")
         self.hover_text_color = QColor("#FFFFFF")
 
@@ -292,7 +292,8 @@ class PanelGrid(QListView):
 
         Args:
             row: 行号（越界/负数视为"无悬停"）。
-            immediate: True = 立即到位（不缓动），单测/截图对比用。
+            immediate: 兼容旧签名的保留参数。v1.5.1 起悬停**只有**即时切换
+                （150ms 缓动已随放大动画一并移除），传不传都即时生效。
         """
         row = int(row)
         if row < 0 or (self.panel_model is not None
@@ -302,18 +303,11 @@ class PanelGrid(QListView):
             return
         old = self._hover_row
         self._hover_row = row
-        if immediate:
-            if old >= 0:
-                self._hover_progress.pop(old, None)
-            if row >= 0:
-                self._hover_progress[row] = 1.0
-            self.viewport().update()
-            return
+        if old >= 0:
+            self._hover_progress.pop(old, None)
         if row >= 0:
-            self._hover_progress.setdefault(row, 0.0)
-        self._hover_last = time.monotonic()
-        if not self._hover_timer.isActive():
-            self._hover_timer.start()
+            self._hover_progress[row] = 1.0
+        self.viewport().update()
 
     def hover_row(self) -> int:
         """当前悬停行（-1 = 无）。"""
@@ -322,28 +316,6 @@ class PanelGrid(QListView):
     def hover_progress(self, row: int) -> float:
         """该行的悬停进度 0..1（0=常态，1=完全悬停）。"""
         return float(self._hover_progress.get(int(row), 0.0))
-
-    def _hover_tick(self) -> None:
-        """逐帧推进悬停进度（150ms 内到位），没有变化就停表。"""
-        now = time.monotonic()
-        dt = max(0.0, min(0.1, now - self._hover_last))
-        self._hover_last = now
-        step = (dt * 1000.0) / HOVER_ANIM_MS
-        moving = False
-        for row in list(self._hover_progress):
-            target = 1.0 if row == self._hover_row else 0.0
-            current = self._hover_progress[row]
-            nxt = (min(target, current + step) if current < target
-                   else max(target, current - step))
-            if nxt != current:
-                moving = True
-                self._hover_progress[row] = nxt
-            if nxt <= 0.0:
-                self._hover_progress.pop(row, None)
-        if moving:
-            self.viewport().update()
-        else:
-            self._hover_timer.stop()
 
     def set_item_px(self, px: int) -> None:
         self.item_px = int(px)

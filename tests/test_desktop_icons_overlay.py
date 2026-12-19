@@ -1,0 +1,111 @@
+"""DesktopIconOverlay 生命周期 / 连接幂等 / 可恢复性守卫测试（离屏 Qt）。"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import os
+import sys
+import unittest
+from dataclasses import dataclass
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QObject, Qt  # noqa: E402
+from PySide6.QtGui import QPixmap  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from app.desktop_icons.config import DesktopIconsConfig, IconSlot  # noqa: E402
+from app.desktop_icons.overlay import DesktopIconOverlay  # noqa: E402
+
+
+@dataclass
+class Cat:
+    id: str
+    label: str
+    dir: str = ""
+
+
+class FakeCache:
+    def category_pixmap(self, cat, px: int) -> QPixmap:
+        pm = QPixmap(px, px)
+        pm.fill(Qt.GlobalColor.gray)
+        return pm
+
+    def default_icon(self, px: int) -> QPixmap:
+        pm = QPixmap(px, px)
+        pm.fill(Qt.GlobalColor.gray)
+        return pm
+
+
+class StubController(QObject):
+    def __init__(self, categories: list[Cat]) -> None:
+        super().__init__()
+        self.cfg = type("Cfg", (), {"categories": categories})()
+
+
+class OverlayGuardsTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication(sys.argv)
+
+    def _overlay(self, slots: list[IconSlot], cats: list[Cat]) -> DesktopIconOverlay:
+        ctrl = StubController(cats)
+        cfg = DesktopIconsConfig()
+        cfg.slots = slots
+        overlay = DesktopIconOverlay(ctrl, cfg, FakeCache(), ctrl)
+        overlay._categories = cats  # 正常由 start() 从 controller.cfg 注入
+        self.addCleanup(overlay.stop)
+        return overlay
+
+    def test_app_screen_signals_connect_only_once(self) -> None:
+        overlay = self._overlay([], [])
+        overlay._connect_screen_signals()
+        overlay._connect_screen_signals()
+        overlay._connect_screen_signals()
+        self.assertTrue(overlay._app_signals_connected, "应用级屏幕信号应已连接")
+        overlay._disconnect_screen_signals()
+        self.assertFalse(overlay._app_signals_connected)
+        overlay._connect_screen_signals()
+        self.assertTrue(overlay._app_signals_connected, "断开后应能重新连接")
+
+    def test_geometry_change_reconnect_is_idempotent(self) -> None:
+        overlay = self._overlay([IconSlot(0, "cat_a", 48, 48)], [Cat("cat_a", "分类A")])
+        overlay._connect_screen_signals()
+        overlay.on_geometry_change()
+        overlay._apply_after_geometry()
+        self.assertTrue(overlay._app_signals_connected)
+        self.assertEqual(overlay._connected_screens,
+                         {overlay._screen_key(s) for s in overlay._screens()})
+
+    def test_stop_without_connect_has_no_disconnect_warning(self) -> None:
+        """从未 connect 就 stop：不得对屏幕信号做无效 disconnect（无 RuntimeWarning）。"""
+        ctrl = StubController([])
+        overlay = DesktopIconOverlay(ctrl, DesktopIconsConfig(), FakeCache(), ctrl)
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            overlay.stop()
+        self.assertNotIn("Failed to disconnect", stderr.getvalue())
+        self.assertFalse(overlay._app_signals_connected)
+        self.assertEqual(overlay._connected_screens, set())
+
+    def test_hide_icon_rejects_last_visible(self) -> None:
+        cats = [Cat("cat_a", "分类A"), Cat("cat_b", "分类B")]
+        slots = [
+            IconSlot(index=0, cat_id="cat_a", x=48, y=48, has_pos=True),
+            IconSlot(index=1, cat_id="cat_b", x=148, y=48, hidden=True, has_pos=True),
+        ]
+        overlay = self._overlay(slots, cats)
+        overlay.hide_icon("cat_a")
+        self.assertFalse(overlay.config.slots[0].hidden, "最后一个可见图标不得被隐藏")
+
+        overlay.config.slots[1].hidden = False
+        overlay.hide_icon("cat_b")
+        self.assertTrue(overlay.config.slots[1].hidden, "有多个可见图标时允许隐藏")
+        self.assertFalse(overlay.config.slots[0].hidden)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -51,6 +51,7 @@ from PySide6.QtGui import (
     QFontMetrics,
     QGuiApplication,
     QImage,
+    QMouseEvent,
     QPainter,
     QPainterPath,
     QPen,
@@ -220,6 +221,10 @@ class PanelWindow(QWidget):
         self._folder_btn.clicked.connect(self._on_open_folder)
         # 编辑态标题提示：抖动之外唯一的文字反馈，同时让"Esc 退出"可被发现
         self.grid.edit_mode_changed.connect(self._on_grid_edit_mode_changed)
+
+        # -- 光标统一管理（Bug 修复：子控件上 mouseMove 不经过面板） --------
+        # 必须在全部子控件创建完成后调用（见 _install_cursor_watch 的注释）。
+        self._install_cursor_watch()
 
         # 拉伸/移动状态
         self._resize_edge = ""
@@ -725,6 +730,35 @@ class PanelWindow(QWidget):
         if bottom:
             return "S"
         return ""
+
+    def _install_cursor_watch(self) -> None:
+        """给所有后代控件开启 mouse tracking 并安装事件过滤器。
+
+        为什么需要（Bug 修复）：``mouseMoveEvent`` 只在鼠标位于面板自身时触发；
+        鼠标一旦进入网格/标题/按钮等子控件，move 事件被子控件消费，面板光标会
+        停留在最后一次设置的 resize 箭头上不再恢复。这里把所有子控件的
+        mouseMove 统一引导到 :meth:`eventFilter`，按"子控件坐标 → 面板坐标"
+        重算边缘方位，非边缘一律恢复 ArrowCursor。
+        开启 ``setMouseTracking`` 是因为无按键的 hover move 默认只发给开了
+        tracking 的控件（如 QListView），QLabel/QPushButton 默认收不到。
+        必须在全部子控件创建完成后调用（``__init__`` 末段）。
+        """
+        for child in self.findChildren(QWidget):
+            child.setMouseTracking(True)
+            child.installEventFilter(self)
+
+    def eventFilter(self, obj, ev) -> bool:  # noqa: N802
+        # 子控件上的 mouseMove：换算成面板坐标后统一决定光标形状。
+        # 不消费事件（返回 False），子控件自身的悬停/交互行为不受影响。
+        # 拖拽缩放/标题移动进行中不动光标（此时 Qt 已抓取鼠标，事件本来也
+        # 到不了子控件，这里只是防御性兜底）。
+        if (ev.type() == QEvent.Type.MouseMove
+                and isinstance(ev, QMouseEvent)
+                and not self._resize_edge
+                and not self._moving):
+            pos = obj.mapTo(self, ev.position().toPoint())
+            self.setCursor(_edge_cursor(self._edge_at(pos)))
+        return super().eventFilter(obj, ev)
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() != Qt.MouseButton.LeftButton:

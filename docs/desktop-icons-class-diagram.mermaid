@@ -1,0 +1,135 @@
+%% Desk CountChen 桌面分类悬浮图标层 —— 增量类图
+%% 配套文档：docs/design-desktop-icons.md
+classDiagram
+    class DesktopIconsConfig {
+        +int version
+        +str mode
+        +RingCenterConfig ring_center
+        +str anchor_screen
+        +int icon_px
+        +list~IconSlot~ slots
+        +to_dict() dict
+        +from_dict(d) DesktopIconsConfig$
+        +load(path) DesktopIconsConfig$
+        +save(path) None
+        +ensure_slot(cat_id) IconSlot
+        +slot_for(cat_id) IconSlot|None
+        +set_hidden(cat_id, hidden) None
+        +set_ring_center(cat_id|None) None
+        +sync_categories(categories) None
+    }
+    class IconSlot {
+        +int index
+        +str|None cat_id
+        +bool hidden
+        +int x
+        +int y
+        +bool has_pos
+        +to_dict() dict
+        +from_dict(d) IconSlot$
+        +has_free_coord() bool
+    }
+    class RingCenterConfig {
+        +bool enabled
+        +str|None cat_id
+        +to_dict() dict
+        +from_dict(d) RingCenterConfig$
+    }
+    class PlacedIcon {
+        +str cat_id
+        +int slot_index
+        +int x
+        +int y
+        +int w
+        +int h
+        +bool is_center
+    }
+    class LayoutEngine {
+        +compute(config, categories, screens) list~PlacedIcon~$
+        +compute_free(slots, categories, w, h, virtual_rect) list~PlacedIcon~$
+        +compute_row(slots, categories, w, h, avail, gap) list~PlacedIcon~$
+        +compute_column(slots, categories, w, h, avail, gap) list~PlacedIcon~$
+        +compute_ring(slots, categories, w, h, avail, radius, center) list~PlacedIcon~$
+        +clamp_point(x, y, w, h, rect) tuple$
+        +resolve_anchor_screen(config, screens) QScreen|None$
+    }
+    class IconWindow {
+        +pressed = Signal(str)$
+        +clicked = Signal(str)$
+        +context_menu_requested = Signal(str, QPoint)$
+        +drag_finished = Signal(str, int, int)$
+        +__init__(cat, icon_cache, px, parent)
+        +set_icon(pixmap) None
+        +set_placement(gx, gy, w, h) None
+        +set_draggable(enabled) None
+        +mousePressEvent(ev) None
+        +mouseMoveEvent(ev) None
+        +mouseReleaseEvent(ev) None
+        +contextMenuEvent(ev) None
+    }
+    class DesktopIconOverlay {
+        +icon_pressed = Signal(str)$
+        +icon_clicked = Signal(str)$
+        +mode_changed = Signal(str)$
+        +__init__(controller, config, icon_cache, parent)
+        +start() bool
+        +stop() None
+        +apply_layout() None
+        +sync_categories(categories) None
+        +hide_icon(cat_id) None
+        +restore_icon(cat_id) None
+        +set_mode(mode) None
+        +set_ring_center(cat_id|None) None
+        +icon_center(cat_id) QPoint
+        +on_geometry_change() None
+        +_on_icon_pressed(cat_id) None
+        +_on_icon_clicked(cat_id) None
+        +_on_drag_finished(cat_id, x, y) None
+        +_on_context_menu(cat_id, pos) None
+        +windows dict~str, IconWindow~
+    }
+    class ContextMenuBuilder {
+        +build(parent, cat_id, config, categories, dispatch) QMenu$
+        +ACTION_SET_MODE = "set_mode"$
+        +ACTION_RING_CENTER = "ring_center"$
+        +ACTION_HIDE = "hide_icon"$
+        +ACTION_RESTORE = "restore_icon"$
+    }
+    class DesktopHost {
+        +find_host() tuple|None$
+        +enter_layer(hwnd, host) bool$
+        +place_child(hwnd, host, gx, gy, w, h, dpr) bool$
+        +leave_layer(hwnd) None$
+        +probe_host_chain() dict$
+        +probe_window(hwnd) dict$
+        +logical_to_client(gx, gy, dpr) tuple$
+    }
+    class AppController {
+        +start() None
+        +shutdown() None
+        +open_panel(cat_id, anchor) None
+        +close_panel() None
+        +_after_categories_changed() None
+        +_setup_desktop_icons() None
+        +on_icon_pressed(cat_id) None
+        +on_icon_clicked(cat_id) None
+        -_icon_press_snapshot tuple|None
+    }
+    class PanelWindow {
+        +closed = Signal(str)$
+        +show()
+    }
+
+    DesktopIconsConfig "1" *-- "many" IconSlot : contains
+    DesktopIconsConfig "1" *-- "1" RingCenterConfig : contains
+    DesktopIconOverlay "1" *-- "many" IconWindow : owns
+    DesktopIconOverlay "1" --> "1" DesktopIconsConfig : reads/writes
+    DesktopIconOverlay "1" --> "1" LayoutEngine : calls
+    DesktopIconOverlay "1" --> "1" DesktopHost : calls
+    DesktopIconOverlay "1" --> "1" ContextMenuBuilder : calls
+    ContextMenuBuilder ..> DesktopIconsConfig : mutates via dispatch
+    LayoutEngine ..> PlacedIcon : produces
+    AppController "1" *-- "1" DesktopIconOverlay : assembles
+    AppController "1" --> "1" PanelWindow : opens/closes (unchanged)
+    DesktopIconOverlay ..> AppController : icon_pressed/clicked signals
+    note for DesktopHost "probe_window 判父用 GetAncestor(hwnd, GA_PARENT=1)；图标窗为顶层 Tool 窗无 WS_CHILD，GetParent() 恒为 0 属正常"

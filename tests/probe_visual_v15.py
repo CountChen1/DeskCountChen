@@ -204,8 +204,8 @@ def measure_hover(app, cat, icons: IconCache, out_dir: Path) -> None:
     total = normal.width() * normal.height()
     info("悬停像素差异", f"{diff}/{total} 像素变化（{diff / max(1, total) * 100:.1f}%）")
     check("悬停改变了渲染结果", diff > 50, f"{diff} 个像素")
-    check("悬停缩放系数为 1.08",
-          abs(grid.delegate.hover_icon_scale(1.0) - 1.08) < 1e-9,
+    check("悬停缩放系数恒为 1.0（v1.5.1 无放大动画）",
+          abs(grid.delegate.hover_icon_scale(1.0) - 1.0) < 1e-9,
           f"{grid.delegate.hover_icon_scale(1.0)}")
     info("悬停文字色", grid.hover_text_color.name())
     info("常态文字色", grid.normal_text_color.name())

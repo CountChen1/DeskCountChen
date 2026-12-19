@@ -1,0 +1,144 @@
+%% Desk CountChen 桌面分类悬浮图标层 —— 增量时序图（6 个关键流程）
+%% 配套文档：docs/design-desktop-icons.md
+
+%% 1) 启动装配
+sequenceDiagram
+    participant M as main.py
+    participant C as AppController
+    participant O as DesktopIconOverlay
+    participant H as DesktopHost
+    participant W as IconWindow
+    participant T as 托盘
+    M->>C: AppController(app)
+    M->>C: start()
+    C->>C: _ensure_categories() / _setup_tray() / _sync_shortcuts()
+    C->>O: _setup_desktop_icons() → DesktopIconOverlay(...).start()
+    O->>H: find_host()
+    alt 找到 DefView/WorkerW
+        H-->>O: (host, defview)
+    else 仅 Progman
+        H-->>O: (progman, None) 降级 L1
+    else 全失败
+        H-->>O: None 降级 L2/L3
+    end
+    O->>O: config.load(APP_DIR/.desktop_icons.json)
+    O->>O: config.sync_categories(cfg.categories)
+    O->>LayoutEngine: compute(config, categories, screens)
+    LayoutEngine-->>O: list~PlacedIcon~
+    loop 每个可见非 hidden 槽位
+        O->>W: new IconWindow(cat, icon_cache, px)
+        O->>H: enter_layer(winId, host)
+        O->>H: place_child(winId, host, x, y, w, h, dpr)
+        W->>C: pressed/clicked/context_menu_requested/drag_finished 连接
+    end
+    O-->>C: start() -> bool
+    C->>T: _schedule_save()
+    Note over O,W: 图标层就绪；全程无看门狗轮询
+
+%% 2) 单击图标 → 开面板 / 再点收起（含 watcher 竞态解法）
+sequenceDiagram
+    participant U as 用户
+    participant W as IconWindow
+    participant O as DesktopIconOverlay
+    participant C as AppController
+    participant P as PanelWindow
+    participant Watch as OutsideClickWatcher
+    U->>W: 左键按下图标 A
+    W->>O: pressed(cat_A)
+    O->>C: on_icon_pressed(cat_A)
+    C->>C: _icon_press_snapshot = (cat_A, active_cat_id)
+    Note over Watch: 40ms 轮询：落点在面板矩形外 → click-outside 即将触发
+    U->>W: 左键抬起（未超阈值 → 点击）
+    W->>O: clicked(cat_A)
+    O->>C: on_icon_clicked(cat_A)
+    alt 快照.active_cat_id == cat_A（同分类再点 → 收起）
+        C->>P: close_panel()
+    else 快照为其它分类或 None（打开/切换）
+        C->>P: open_panel(cat_A, anchor=overlay.icon_center(cat_A))
+        P->>Watch: show() 启动 300ms 宽限 + 40ms 轮询
+    end
+    C->>C: _icon_press_snapshot = None
+    Note over Watch,P: 快照判据化解 watcher 竞态：同分类=关，其它=开
+
+%% 3) 右键菜单 → 布局 / 圆环中心 / 隐藏 / 恢复
+sequenceDiagram
+    participant U as 用户
+    participant W as IconWindow
+    participant O as DesktopIconOverlay
+    participant Menu as ContextMenuBuilder
+    participant Cfg as DesktopIconsConfig
+    U->>W: 右键图标 A
+    W->>O: context_menu_requested(cat_A, global_pos)
+    O->>Menu: build(parent, cat_A, config, categories, dispatch)
+    Menu-->>U: QMenu.exec(pos)
+    alt 切换布局
+        U->>Menu: set_mode(row|column|ring|free)
+        Menu->>O: dispatch → set_mode()
+        O->>Cfg: config.mode = mode; save()
+        O->>O: apply_layout() 全量重排（空位保留）
+    else 圆环中心
+        U->>Menu: ring_center(cat_X|None)
+        Menu->>O: dispatch → set_ring_center()
+        O->>Cfg: ring_center.cat_id = cat_X（圆环中逻辑排除）
+        O->>O: apply_layout()（中心绘制 cat_X，圆环不重复）
+    else 隐藏当前图标
+        U->>Menu: hide_icon(cat_A)
+        Menu->>O: dispatch → hide_icon()
+        O->>Cfg: slot.hidden = True（保留 cat_id/x/y 空位）
+        O->>W: destroy 窗口 A；其余图标位置完全不变
+    else 恢复隐藏图标
+        U->>Menu: restore_icon(cat_X)（子菜单列出 hidden 项）
+        Menu->>O: dispatch → restore_icon()
+        O->>Cfg: slot.hidden = False
+        O->>W: 在原槽位/原位置重建窗口 X（不补位）
+    end
+
+%% 4) Win+D / 速览桌面（结构性免疫，无时序补偿）
+sequenceDiagram
+    participant U as 用户
+    participant Shell as Windows Shell
+    participant Host as Progman/WorkerW
+    participant W as IconWindow(桌面子窗口)
+    participant App as 普通顶层窗口
+    Note over W,Host: 启动已 SetParent(W, Host)，W 非顶层
+    U->>Shell: Win+D
+    Shell->>App: 最小化所有顶层窗口
+    Shell-->>W: 不枚举（非顶层）→ 不最小化
+    Note over W: 保持可见、z 序不变、无抖动、无探针介入
+    U->>Shell: 悬停"显示桌面"(Aero Peek)
+    Shell->>App: 顶层窗口透明化
+    Shell-->>W: 桌面层保持原样 → 随桌面显现
+
+%% 5) 退出清理
+sequenceDiagram
+    participant U as 用户
+    participant M as main.py
+    participant C as AppController
+    participant O as DesktopIconOverlay
+    participant H as DesktopHost
+    participant Disk as 磁盘
+    U->>C: 托盘退出 → app.quit()
+    M->>C: shutdown()
+    C->>O: stop()
+    O->>H: leave_layer(hwnd) 逐个（SetParent NULL / 销毁）
+    O->>Disk: config.save()（atomic_write_json）
+    O->>O: 销毁全部 IconWindow；清空窗口表
+    C->>C: 关面板 / 停 watch / tray.hide / cfg.save / 释放互斥量
+    Note over Disk: 桌面无新增/残留文件；.launchers 旧入口原样保留
+
+%% 6) 布局切换 / 多屏变化重排
+sequenceDiagram
+    participant Sys as 屏幕/任务栏变化
+    participant O as DesktopIconOverlay
+    participant Cfg as DesktopIconsConfig
+    participant LE as LayoutEngine
+    participant W as IconWindow
+    Sys->>O: on_geometry_change()
+    O->>Cfg: 读 mode / anchor_screen / slots
+    O->>LE: compute(config, categories, screens)
+    LE->>LE: 按 mode 计算坐标；空位保留；越界 clamp
+    LE-->>O: list~PlacedIcon~
+    loop 每个槽位
+        O->>W: place_child(hwnd, host, x, y, w, h, dpr)
+    end
+    Note over O,W: 自由布局图标不自动移动，仅越界者 clamp；整组按新可用区重算锚点

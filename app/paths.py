@@ -100,6 +100,9 @@ DATA_ROOT: Path = APP_DIR
 # 全局配置文件（永远在 APP_DIR 内）
 CONFIG_PATH: Path = APP_DIR / ".config.json"
 
+# 桌面分类悬浮图标层配置（UI 偏好，随程序走、不随 DATA_ROOT 漂移）
+DESKTOP_ICONS_CONFIG_PATH: Path = APP_DIR / ".desktop_icons.json"
+
 # 自定义分类图标存放目录（设置中选入的图片会复制到这里）
 ICONS_DIR: Path = APP_DIR / ".icons"
 

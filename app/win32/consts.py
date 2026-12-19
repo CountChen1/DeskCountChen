@@ -227,3 +227,137 @@ _CoCreateInstance.restype = ctypes.c_long
 _CoTaskMemFree = ole32.CoTaskMemFree
 _CoTaskMemFree.argtypes = [ctypes.c_void_p]
 _CoTaskMemFree.restype = None
+
+# ---------------------------------------------------------------------------
+# 桌面分类悬浮图标层：桌面子窗口嵌入所需的完整声明面
+#
+# 64 位安全：HWND/HANDLE 一律用 wintypes.HWND，LRESULT/LPARAM/LONG_PTR 用
+# c_ssize_t（指针宽），WPARAM 用 c_size_t；禁止用 int 承载指针。
+# 所有函数显式 argtypes/restype，失败只记日志不抛异常（window_ops 约定）。
+# ---------------------------------------------------------------------------
+
+HWND = wintypes.HWND
+LRESULT = ctypes.c_ssize_t
+WPARAM = ctypes.c_size_t
+LPARAM = ctypes.c_ssize_t
+LONG_PTR = ctypes.c_ssize_t
+UINT = wintypes.UINT
+WNDENUMPROC = ctypes.WINFUNCTYPE(BOOL, HWND, LPARAM)
+
+# 窗口扩展样式 / 类样式
+WS_EX_TOOLWINDOW = 0x00000080
+WS_EX_APPWINDOW = 0x00040000
+WS_EX_NOACTIVATE = 0x08000000
+
+# GetWindowLongPtr 索引
+GWL_EXSTYLE = -20
+GWL_HWNDPARENT = -16
+
+# GetAncestor 标志（GA_ROOT=2 已在上面 v1.5 声明面定义，直接复用）
+GA_PARENT = 1
+
+# SetWindowPos 的 hWndInsertAfter 与 flags
+HWND_TOP = 0
+HWND_BOTTOM = 1
+SWP_NOSIZE = 0x0001
+SWP_NOMOVE = 0x0002
+SWP_NOZORDER = 0x0004
+SWP_NOACTIVATE = 0x0010
+SWP_SHOWWINDOW = 0x0040
+SWP_HIDEWINDOW = 0x0080
+
+# SendMessageTimeout 标志与 Shell 私有消息（触发 WorkerW 创建，幂等）
+SMTO_NORMAL = 0x0000
+WM_SHELL_PRIVATE = 0x052C
+
+# ShowWindow 命令
+SW_HIDE = 0
+SW_SHOW = 5
+
+# 虚拟键（真机探针）
+VK_LBUTTON = 0x01
+VK_LWIN = 0x5B
+VK_D = 0x44
+KEYEVENTF_KEYUP = 0x0002
+
+# GetSystemMetrics 索引
+SM_CXSCREEN = 0
+SM_CYSCREEN = 1
+
+_FindWindowW = user32.FindWindowW
+_FindWindowW.argtypes = [LPCWSTR, LPCWSTR]
+_FindWindowW.restype = HWND
+
+_EnumWindows = user32.EnumWindows
+_EnumWindows.argtypes = [WNDENUMPROC, LPARAM]
+_EnumWindows.restype = BOOL
+
+_FindWindowExW = user32.FindWindowExW
+_FindWindowExW.argtypes = [HWND, HWND, LPCWSTR, LPCWSTR]
+_FindWindowExW.restype = HWND
+
+_SendMessageTimeoutW = user32.SendMessageTimeoutW
+_SendMessageTimeoutW.argtypes = [HWND, UINT, WPARAM, LPARAM, UINT, UINT,
+                                 ctypes.POINTER(LRESULT)]
+_SendMessageTimeoutW.restype = LRESULT
+
+_SetParent = user32.SetParent
+_SetParent.argtypes = [HWND, HWND]
+_SetParent.restype = HWND
+
+_SetWindowPos = user32.SetWindowPos
+_SetWindowPos.argtypes = [HWND, HWND, ctypes.c_int, ctypes.c_int,
+                          ctypes.c_int, ctypes.c_int, UINT]
+_SetWindowPos.restype = BOOL
+
+_GetWindowLongPtrW = user32.GetWindowLongPtrW
+_GetWindowLongPtrW.argtypes = [HWND, ctypes.c_int]
+_GetWindowLongPtrW.restype = LONG_PTR
+
+_SetWindowLongPtrW = user32.SetWindowLongPtrW
+_SetWindowLongPtrW.argtypes = [HWND, ctypes.c_int, LONG_PTR]
+_SetWindowLongPtrW.restype = LONG_PTR
+
+_GetParent = user32.GetParent
+_GetParent.argtypes = [HWND]
+_GetParent.restype = HWND
+
+_IsWindowVisible = user32.IsWindowVisible
+_IsWindowVisible.argtypes = [HWND]
+_IsWindowVisible.restype = BOOL
+
+_IsIconic = user32.IsIconic
+_IsIconic.argtypes = [HWND]
+_IsIconic.restype = BOOL
+
+_GetWindowRect = user32.GetWindowRect
+_GetWindowRect.argtypes = [HWND, ctypes.POINTER(wintypes.RECT)]
+_GetWindowRect.restype = BOOL
+
+_GetClassNameW = user32.GetClassNameW
+_GetClassNameW.argtypes = [HWND, ctypes.POINTER(wintypes.WCHAR), ctypes.c_int]
+_GetClassNameW.restype = ctypes.c_int
+
+_ScreenToClient = user32.ScreenToClient
+_ScreenToClient.argtypes = [HWND, ctypes.POINTER(wintypes.POINT)]
+_ScreenToClient.restype = BOOL
+
+_ClientToScreen = user32.ClientToScreen
+_ClientToScreen.argtypes = [HWND, ctypes.POINTER(wintypes.POINT)]
+_ClientToScreen.restype = BOOL
+
+_GetSystemMetrics = user32.GetSystemMetrics
+_GetSystemMetrics.argtypes = [ctypes.c_int]
+_GetSystemMetrics.restype = ctypes.c_int
+
+_ShowWindow = user32.ShowWindow
+_ShowWindow.argtypes = [HWND, ctypes.c_int]
+_ShowWindow.restype = BOOL
+
+_WindowFromPoint = user32.WindowFromPoint
+_WindowFromPoint.argtypes = [wintypes.POINT]
+_WindowFromPoint.restype = HWND
+
+_keybd_event = user32.keybd_event
+_keybd_event.argtypes = [wintypes.BYTE, wintypes.BYTE, DWORD, ctypes.c_void_p]
+_keybd_event.restype = None

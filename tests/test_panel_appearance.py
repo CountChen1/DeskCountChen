@@ -9,7 +9,7 @@
 | 全黑截图判定 | :func:`image_looks_blank` 对纯黑/彩色/空图分别断言 |
 | 淡入 | ``prepare_show`` 后 ``fade == 0``；``animate_show`` 后 140ms 内到 1.0 |
 | 几何动画 | 起点 = 目标矩形的 94%，终点 == 目标矩形 |
-| 悬停 | 进度 0→1 缓动；``hover_icon_scale`` 1.0 → 1.08；渲染像素对比确有变化 |
+| 悬停 | 即时切换无缓动；``hover_icon_scale`` 恒为 1.0（不放大）；渲染像素对比确有变化 |
 | 材质配置 | 缺字段默认 blur、非法值回落 blur、roundtrip、sanitize |
 | opacity=0 | 连模糊底图一起不画（保持"只剩内容"的既有语义） |
 """
@@ -34,7 +34,6 @@ from app.config import (  # noqa: E402
 )
 from app.folder_model import Entry  # noqa: E402
 from app.panel_model import PanelModel  # noqa: E402
-from app.windows.panel_grid import HOVER_SCALE  # noqa: E402
 from app.windows.panel_window import (  # noqa: E402
     FADE_IN_MS,
     SCALE_START,
@@ -320,30 +319,27 @@ class HoverTests(unittest.TestCase):
         return pw
 
     def test_icon_scale_curve(self) -> None:
+        """悬停不再放大：缩放系数恒为 1.0（v1.5.1 去除放大动画，Bug 2）。"""
         pw = self._make_panel()
         try:
             delegate = pw.grid.delegate
             self.assertAlmostEqual(delegate.hover_icon_scale(0.0), 1.0)
-            self.assertAlmostEqual(delegate.hover_icon_scale(1.0), HOVER_SCALE)
-            self.assertAlmostEqual(delegate.hover_icon_scale(0.5), (1.0 + HOVER_SCALE) / 2)
-            self.assertAlmostEqual(HOVER_SCALE, 1.08)
+            self.assertAlmostEqual(delegate.hover_icon_scale(1.0), 1.0)
+            self.assertAlmostEqual(delegate.hover_icon_scale(0.5), 1.0)
         finally:
             pw.close()
             pw.deleteLater()
 
-    def test_hover_progress_eases_to_one(self) -> None:
+    def test_hover_progress_sets_immediately(self) -> None:
+        """悬停即时切换（无 150ms 缓动）：设置即到位，离开即清零。"""
         pw = self._make_panel()
         try:
             grid = pw.grid
             self.assertEqual(grid.hover_progress(0), 0.0)
             grid.set_hover_row(0)
-            self.assertTrue(grid._hover_timer.isActive())     # noqa: SLF001
-            pump(0.05)
-            mid = grid.hover_progress(0)
-            self.assertTrue(0.0 < mid < 1.0, f"中点应在缓动过程中，实测 {mid}")
-            pump(0.3)
             self.assertEqual(grid.hover_progress(0), 1.0)
-            self.assertFalse(grid._hover_timer.isActive())    # 到位后停表，不空转
+            grid.set_hover_row(-1)
+            self.assertEqual(grid.hover_progress(0), 0.0)
         finally:
             pw.close()
             pw.deleteLater()

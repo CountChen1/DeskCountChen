@@ -37,6 +37,7 @@ from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox, QSystemTr
 
 from app import brand, paths
 from app.config import AppConfig, CategoryConfig
+from app.desktop_icons.overlay import DesktopIconOverlay
 from app.desktop_shortcuts import DesktopShortcutManager
 from app.folder_model import Entry, FolderModel
 from app.icon_provider import IconCache
@@ -91,6 +92,10 @@ class AppController(QObject):
         self.active_cat_id: str | None = None
         self.tray: QSystemTrayIcon | None = None
         self._tray_menu = None            # QMenu 必须强引用，否则被 GC（托盘菜单消失）
+        # 桌面分类悬浮图标层（L3 失败时为 None，程序其余功能不受影响）
+        self.desktop_icons: DesktopIconOverlay | None = None
+        # 按下瞬间 (cat_id, active_cat_id) 快照：化解 panel_watch 40ms 关闭竞态
+        self._icon_press_snapshot: tuple[str, str | None] | None = None
 
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
@@ -112,6 +117,7 @@ class AppController(QObject):
         self._ensure_categories()
         self._setup_tray()
         self._sync_shortcuts()
+        self._setup_desktop_icons()
         self._schedule_save()
         logger.info("%s 启动完成：%d 个分类", brand.PRODUCT_NAME, len(self.cfg.categories))
 
@@ -119,6 +125,7 @@ class AppController(QObject):
         """退出前清理（幂等）。桌面 .lnk 保留（下次启动继续用）。"""
         try:
             self.close_panel()
+            self._stop_desktop_icons()
             for fm in self.folder_models.values():
                 fm.stop_watch()
             self.folder_models.clear()
@@ -270,7 +277,64 @@ class AppController(QObject):
         """分类集合/名称/可见性变化后的统一收尾：重建托盘 + 同步快捷方式 + 落盘。"""
         self._rebuild_tray_menu()
         self._sync_shortcuts()
+        self._sync_desktop_icons()
         self._schedule_save()
+
+    # -- 桌面分类图标层（独立悬浮层，不改面板） --------------------------------
+
+    def _setup_desktop_icons(self) -> None:
+        """装配桌面图标层；任何失败都只记日志（L3），不影响托盘与面板。"""
+        try:
+            overlay = DesktopIconOverlay(self, None, self.icon_cache, self)
+            if overlay.start():
+                overlay.icon_pressed.connect(self.on_icon_pressed)
+                overlay.icon_clicked.connect(self.on_icon_clicked)
+                self.desktop_icons = overlay
+                logger.info("桌面图标层已装配：%d 个图标", len(overlay.windows))
+            else:
+                overlay.stop()
+                logger.warning("桌面图标层启动失败，已关闭（托盘/面板不受影响）")
+        except Exception as exc:  # noqa: BLE001 - L3 绝不拖垮主流程
+            logger.error("桌面图标层装配异常: %s", exc)
+            self.desktop_icons = None
+
+    def _sync_desktop_icons(self) -> None:
+        if self.desktop_icons is not None:
+            try:
+                self.desktop_icons.sync_categories(self.cfg.categories)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("桌面图标层分类同步失败: %s", exc)
+
+    def _stop_desktop_icons(self) -> None:
+        if self.desktop_icons is not None:
+            try:
+                self.desktop_icons.stop()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("桌面图标层停止失败: %s", exc)
+            self.desktop_icons = None
+
+    def on_icon_pressed(self, cat_id: str) -> None:
+        """记录按下瞬间的 active_cat_id 快照（关键：不能用抬起时的实时值）。"""
+        self._icon_press_snapshot = (str(cat_id), self.active_cat_id)
+
+    def on_icon_clicked(self, cat_id: str) -> None:
+        """单击分类图标：同分类收起，其它分类打开 / 切换（面板零改动）。"""
+        cat_id = str(cat_id)
+        snapshot = self._icon_press_snapshot
+        self._icon_press_snapshot = None
+        active_at_press = snapshot[1] if snapshot is not None and snapshot[0] == cat_id else None
+        if active_at_press == cat_id:
+            self.close_panel()
+            return
+        anchor = None
+        if self.desktop_icons is not None:
+            try:
+                anchor = self.desktop_icons.icon_center(cat_id)
+                if anchor is not None and anchor.x() == 0 and anchor.y() == 0:
+                    anchor = None
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("获取图标锚点失败: %s", exc)
+        self.open_panel(cat_id, anchor)
 
     # -- 面板生命周期 ---------------------------------------------------------
 

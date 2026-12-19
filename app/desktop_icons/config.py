@@ -17,9 +17,11 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from app.config import atomic_write_json, clamp_int, normalize_bool
-from app.desktop_icons import MODE_FREE, MODE_ROW, MODES
+from app.desktop_icons import MODE_FREE, MODE_RING, MODE_ROW, MODES
 from app.desktop_icons.layout import (
     DEFAULT_AVAILABLE_RECT,
+    MAX_ICON_PX,
+    MIN_ICON_PX,
     icon_size,
     next_free_position,
     assign_free_coords,
@@ -117,6 +119,16 @@ def _has_structural_problems(d: Any) -> bool:
                     return True
         if "has_offset" in item and not isinstance(item["has_offset"], (bool, int, float, str)):
             return True
+        for key in ("size_px", "rotation"):
+            if key not in item:
+                continue
+            value = item[key]
+            if not isinstance(value, (int, float, str)):
+                return True
+            try:
+                float(value)
+            except (TypeError, ValueError):
+                return True
     for key in ("layout_locked",):
         if key in d and not isinstance(d[key], (bool, int, float, str)):
             return True
@@ -168,6 +180,9 @@ class IconSlot:
     offset_x: int = 0
     offset_y: int = 0
     has_offset: bool = False
+    # 单图标个性化：size_px=0 表示跟随全局 icon_px；rotation 为顺时针角度。
+    size_px: int = 0
+    rotation: float = 0.0
 
     def to_dict(self) -> dict:
         return {
@@ -180,6 +195,8 @@ class IconSlot:
             "offset_x": int(self.offset_x),
             "offset_y": int(self.offset_y),
             "has_offset": bool(self.has_offset),
+            "size_px": int(self.size_px),
+            "rotation": round(float(self.rotation), 2),
         }
 
     @classmethod
@@ -201,6 +218,16 @@ class IconSlot:
             has_offset = offset_x != 0 or offset_y != 0
         else:
             has_offset = normalize_bool(raw_has_offset, False)
+        try:
+            size_px = int(d.get("size_px") or 0)
+        except (TypeError, ValueError):
+            size_px = 0
+        if size_px and not (MIN_ICON_PX <= size_px <= MAX_ICON_PX):
+            size_px = 0
+        try:
+            rotation = float(d.get("rotation") or 0.0) % 360.0
+        except (TypeError, ValueError):
+            rotation = 0.0
         return cls(
             index=clamp_int(d.get("index"), 0, 1_000_000, 0),
             cat_id=cat_id,
@@ -210,6 +237,8 @@ class IconSlot:
             offset_x=offset_x,
             offset_y=offset_y,
             has_offset=has_offset,
+            size_px=size_px,
+            rotation=rotation,
         )
 
     def has_free_coord(self) -> bool:
@@ -390,6 +419,57 @@ class DesktopIconsConfig:
             self.ring_center.enabled = True
             self.ring_center.cat_id = str(cat_id)
 
+    def visible_cat_ids(self, categories: Iterable[Any]) -> list[str]:
+        """按槽位顺序返回存在且未隐藏的分类 id（去重）。"""
+        ids = {
+            str(cat) if isinstance(cat, str) else str(getattr(cat, "id", ""))
+            for cat in categories
+        }
+        ids.discard("")
+        result: list[str] = []
+        for slot in self.slots:
+            cat_id = slot.cat_id
+            if cat_id and cat_id in ids and not slot.hidden and cat_id not in result:
+                result.append(cat_id)
+        return result
+
+    def ensure_ring_center(self, categories: Iterable[Any]) -> str | None:
+        """圆环布局默认中心：已有有效中心沿用，否则取第一个可见分类。"""
+        visible = self.visible_cat_ids(categories)
+        current = self.ring_center.cat_id
+        if current not in visible:
+            current = visible[0] if visible else None
+        self.set_ring_center(current)
+        return current
+
+    def swap_categories(self, cat_a: str, cat_b: str) -> bool:
+        """交换两个分类所在的槽位内容（位置互换），槽位 index 不变。
+
+        圆环拖动换位用：category 自带尺寸 / 角度 / 隐藏状态随分类一起走，
+        槽位 index 与桌面坐标属于"位置"，留在原槽位。
+        """
+        a = self.slot_for(cat_a)
+        b = self.slot_for(cat_b)
+        if a is None or b is None or a is b:
+            return False
+        a.cat_id, b.cat_id = b.cat_id, a.cat_id
+        a.hidden, b.hidden = b.hidden, a.hidden
+        a.size_px, b.size_px = b.size_px, a.size_px
+        a.rotation, b.rotation = b.rotation, a.rotation
+        return True
+
+    def set_icon_style(self, cat_id: str, *, size_px: int | None = None,
+                       rotation: float | None = None) -> None:
+        """持久化单图标尺寸（像素）/ 旋转角度。"""
+        slot = self.slot_for(cat_id)
+        if slot is None:
+            return
+        if size_px is not None:
+            px = int(size_px)
+            slot.size_px = px if MIN_ICON_PX <= px <= MAX_ICON_PX else 0
+        if rotation is not None:
+            slot.rotation = float(rotation) % 360.0
+
     def set_layout_locked(self, locked: bool) -> None:
         """锁定布局；锁定时清除单图标拖动偏移，恢复纯自动陈列。"""
         self.layout_locked = bool(locked)
@@ -447,4 +527,6 @@ class DesktopIconsConfig:
         if self.ring_center.cat_id and self.ring_center.cat_id not in ids:
             self.ring_center.cat_id = None
             self.ring_center.enabled = False
+        if self.mode == MODE_RING:
+            self.ensure_ring_center(categories)
         self.ensure_free_coords(rect)

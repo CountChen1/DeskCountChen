@@ -123,14 +123,18 @@ class ModeTests(unittest.TestCase):
     def test_ring_mode_distributes_by_slot_index(self) -> None:
         cfg = _config(MODE_RING, slots=[_slot(i, cat.id) for i, cat in enumerate(CATS)])
         placed = compute(cfg, CATS, [PRIMARY])
+        centers = [p for p in placed if p.is_center]
+        ring = [p for p in placed if not p.is_center]
         self.assertEqual(len(placed), 3)
+        self.assertEqual(len(centers), 1, "圆环默认必须有中心图标")
+        self.assertEqual(len(ring), 2)
         self.assertEqual(len({(p.x, p.y) for p in placed}), 3)
-        self.assertTrue(all(p.shape == "ring_sector" for p in placed))
-        self.assertTrue(all(p.outer_radius > p.inner_radius > 0 for p in placed))
-        self.assertTrue(all(0 < p.span < 2 * math.pi for p in placed))
+        self.assertTrue(all(p.shape == "ring_sector" for p in ring))
+        self.assertTrue(all(p.outer_radius > p.inner_radius > 0 for p in ring))
+        self.assertTrue(all(0 < p.span < 2 * math.pi for p in ring))
 
     def test_group_layout_offsets_apply_only_when_unlocked(self) -> None:
-        for mode in (MODE_ROW, MODE_COLUMN, MODE_RING):
+        for mode in (MODE_ROW, MODE_COLUMN):
             cfg = _config(mode, slots=[_slot(i, cat.id) for i, cat in enumerate(CATS)])
             base = {p.cat_id: (p.x, p.y) for p in compute(cfg, CATS, [PRIMARY])}
             cfg.slots[0].offset_x = 37
@@ -147,6 +151,17 @@ class ModeTests(unittest.TestCase):
             cfg.layout_locked = True
             locked = {p.cat_id: (p.x, p.y) for p in compute(cfg, CATS, [PRIMARY])}
             self.assertEqual(locked, base)
+
+    def test_ring_layout_ignores_offsets_so_sectors_never_fly_away(self) -> None:
+        """圆环拖拽走换位语义；偏移必须被忽略，否则扇形会飞出窗口而消失。"""
+        cfg = _config(MODE_RING, slots=[_slot(i, cat.id) for i, cat in enumerate(CATS)])
+        base = {p.cat_id: (p.x, p.y) for p in compute(cfg, CATS, [PRIMARY])}
+        for slot in cfg.slots:
+            slot.offset_x = 500
+            slot.offset_y = -400
+            slot.has_offset = True
+        after = {p.cat_id: (p.x, p.y) for p in compute(cfg, CATS, [PRIMARY])}
+        self.assertEqual(after, base)
 
 
 class RingCenterTests(unittest.TestCase):
@@ -167,12 +182,15 @@ class RingCenterTests(unittest.TestCase):
         self.assertLess(abs(centers[0].x + centers[0].w / 2 - 960), centers[0].w)
         self.assertLess(abs(centers[0].y + centers[0].h / 2 - 520), centers[0].h)
 
-    def test_ring_center_enabled_without_cat_draws_nothing_extra(self) -> None:
+    def test_ring_center_without_cat_defaults_to_first_visible(self) -> None:
+        """圆心未指定时自动使用第一个可见分类，圆心始终有一个图标。"""
         cfg = _config(MODE_RING, slots=[_slot(i, cat.id) for i, cat in enumerate(CATS)])
         cfg.ring_center.enabled = True
         cfg.ring_center.cat_id = None
         placed = compute(cfg, CATS, [PRIMARY])
-        self.assertTrue(all(not p.is_center for p in placed))
+        centers = [p for p in placed if p.is_center]
+        self.assertEqual(len(centers), 1)
+        self.assertEqual(centers[0].cat_id, "cat_a")
         self.assertEqual(len(placed), 3)
 
 
@@ -377,13 +395,15 @@ class DefaultFreeCoordTests(unittest.TestCase):
                       and old_rect[1] < new_rect[1] + new_rect[3])
         self.assertFalse(intersects, f"默认坐标与已有图标重叠: {new_rect} / {old_rect}")
 
-    def test_hidden_center_is_not_drawn(self) -> None:
-        """隐藏圆心分类后，圆心不得继续绘制，圆环也不恢复它。"""
+    def test_hidden_center_is_replaced_by_next_visible(self) -> None:
+        """圆心分类被隐藏后自动换下一个可见分类，隐藏者不出现在圆环上。"""
         cfg = _config(MODE_RING, slots=[_slot(i, cat.id) for i, cat in enumerate(CATS)])
         cfg.set_ring_center("cat_b")
         cfg.set_hidden("cat_b", True)
         placed = compute(cfg, CATS, [PRIMARY])
-        self.assertFalse(any(p.is_center for p in placed))
+        centers = [p for p in placed if p.is_center]
+        self.assertEqual(len(centers), 1)
+        self.assertEqual(centers[0].cat_id, "cat_a")
         self.assertNotIn("cat_b", {p.cat_id for p in placed})
         self.assertEqual({p.cat_id for p in placed}, {"cat_a", "cat_c"})
 

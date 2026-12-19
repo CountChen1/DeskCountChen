@@ -8,15 +8,16 @@ from __future__ import annotations
 
 import logging
 
-from PySide6.QtCore import QObject, QPoint, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QPoint, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QMenu
+from PySide6.QtWidgets import QLabel, QMenu
 
 from app import paths
 from app.desktop_icons import MODE_FREE, MODE_RING, MODES
 from app.desktop_icons.config import DesktopIconsConfig
 from app.desktop_icons.context_menu import ContextMenuBuilder
 from app.desktop_icons.icon_window import IconWindow
+from app.desktop_icons.menu_dismiss import MenuDismissWatcher
 from app.desktop_icons.ring_window import RingWindow
 from app.desktop_icons.layout import (
     PlacedIcon,
@@ -57,6 +58,8 @@ class DesktopIconOverlay(QObject):
         self._embedded = False
         self._stopped = False
         self._menu: QMenu | None = None
+        self._hint_window: QLabel | None = None
+        self._dismiss_watcher: MenuDismissWatcher | None = None
         self._connected_screens: set[int] = set()
         # 应用级 screenAdded/screenRemoved 只连一次（屏幕对象另有 _connected_screens 去重）
         self._app_signals_connected = False
@@ -137,6 +140,10 @@ class DesktopIconOverlay(QObject):
         self._stopped = True
         self._save_timer.stop()
         self._geometry_timer.stop()
+        if self._dismiss_watcher is not None:
+            self._dismiss_watcher.stop()
+            self._dismiss_watcher = None
+        self._hide_hint()
         self._disconnect_screen_signals()
         for cat_id, window in list(self.windows.items()):
             try:
@@ -299,6 +306,15 @@ class DesktopIconOverlay(QObject):
             logger.debug("圆环窗口销毁失败: %s", exc)
         self._ring_window = None
 
+    def _personal_styles(self) -> dict[str, tuple[int, float]]:
+        """把每个槽位的尺寸 / 角度打包给圆环窗口。"""
+        return {
+            str(slot.cat_id): (int(getattr(slot, "size_px", 0) or 0),
+                               float(getattr(slot, "rotation", 0.0) or 0.0))
+            for slot in self.config.slots
+            if slot.cat_id
+        }
+
     def _place_ring(self, placements: list[PlacedIcon]) -> None:
         if not placements:
             self._destroy_ring_window()
@@ -313,10 +329,15 @@ class DesktopIconOverlay(QObject):
             window.pressed.connect(self._on_icon_pressed)
             window.clicked.connect(self._on_icon_clicked)
             window.drag_finished.connect(self._on_drag_finished)
+            window.ring_drop.connect(self._on_ring_drop)
+            window.resize_finished.connect(self._on_resize_finished)
+            window.rotate_finished.connect(self._on_rotate_finished)
+            window.operation_hint.connect(self._on_operation_hint)
             window.context_menu_requested.connect(self._on_context_menu)
             self._ring_window = window
         else:
             window.refresh_categories(self._categories, self.config.icon_px)
+        window.set_styles(self._personal_styles())
         window.set_draggable(not bool(self.config.layout_locked))
         window.set_background(
             self.config.background_style,
@@ -375,14 +396,19 @@ class DesktopIconOverlay(QObject):
             window.pressed.connect(self._on_icon_pressed)
             window.clicked.connect(self._on_icon_clicked)
             window.drag_finished.connect(self._on_drag_finished)
+            window.resize_finished.connect(self._on_resize_finished)
+            window.rotate_finished.connect(self._on_rotate_finished)
+            window.operation_hint.connect(self._on_operation_hint)
             window.context_menu_requested.connect(self._on_context_menu)
             window.set_move_callback(self._on_drag_preview)
+            window.set_geometry_callback(self._on_resize_preview)
             self.windows[cat_id] = window
         else:
             # 分类重命名 / 换图标后复用同一窗口，只刷新内容，不移动槽位
             window.refresh_category(cat, self.icon_cache, self.config.icon_px)
 
         window.set_draggable(not bool(self.config.layout_locked))
+        window.set_personal(placement.size_px, placement.rotation)
         window.set_background(
             self.config.background_style,
             self.config.background_color,
@@ -436,6 +462,89 @@ class DesktopIconOverlay(QObject):
         elif window._use_qt_geometry:
             window.move(gx, gy)
 
+    def _on_resize_preview(self, cat_id: str, x: int, y: int, w: int, h: int) -> None:
+        """缩放过程中的实时几何预览（嵌入桌面时走 Win32）。"""
+        window = self.windows.get(cat_id)
+        if window is None:
+            return
+        rx, ry, rw, rh = self._virtual_rect()
+        gx, gy = clamp_point(int(x), int(y), int(w), int(h), (rx, ry, rw, rh))
+        if self._embedded and getattr(window, "_layer_entered", False):
+            DesktopHost.place_child(
+                int(window.winId()), self._host or 0,
+                gx, gy, int(w), int(h), self._dpr_for(gx, gy),
+            )
+        else:
+            window.setGeometry(QRect(gx, gy, int(w), int(h)))
+
+    def _on_resize_finished(self, cat_id: str, px: int) -> None:
+        """单图标缩放落盘；自由布局同步调整持久坐标，整组布局走尺寸覆盖。"""
+        if self._stopped or bool(self.config.layout_locked):
+            return
+        self.config.set_icon_style(cat_id, size_px=int(px))
+        self._schedule_save()
+        self.apply_layout()
+
+    def _on_rotate_finished(self, cat_id: str, angle: float) -> None:
+        """单图标旋转落盘。"""
+        if self._stopped or bool(self.config.layout_locked):
+            return
+        self.config.set_icon_style(cat_id, rotation=float(angle))
+        self._schedule_save()
+        self.apply_layout()
+
+    def _on_ring_drop(self, cat_id: str, target: str | None, pos: QPoint) -> None:
+        """圆环拖放：落到另一个图标上就换位；落到中心就与中心角色互换。"""
+        if self._stopped or bool(self.config.layout_locked) or self.config.mode != MODE_RING:
+            return
+        if not target or target == cat_id:
+            return
+        center = self.config.ring_center.cat_id
+        if not self.config.swap_categories(cat_id, target):
+            return
+        # 被拖的是中心 → 目标接管中心，被拖者落到目标的扇形位置（自动变扇形）。
+        if center == cat_id:
+            self.config.set_ring_center(target)
+        self._schedule_save()
+        self.apply_layout()
+
+    def _ensure_hint_window(self) -> QLabel:
+        if self._hint_window is None:
+            label = QLabel(None)
+            label.setWindowFlags(
+                Qt.WindowType.FramelessWindowHint
+                | Qt.WindowType.Tool
+                | Qt.WindowType.WindowStaysOnTopHint
+            )
+            label.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+            label.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+            label.setStyleSheet(
+                "QLabel { background: rgba(18, 20, 28, 238); color: #FFFFFF; "
+                "border: 2px solid #7C9CFF; border-radius: 10px; "
+                "padding: 10px 16px; font-size: 14px; font-weight: bold; }"
+            )
+            label.setWordWrap(False)
+            self._hint_window = label
+        return self._hint_window
+
+    def _on_operation_hint(self, text: str, pos: QPoint) -> None:
+        if not text:
+            self._hide_hint()
+            return
+        label = self._ensure_hint_window()
+        label.setText(text)
+        label.adjustSize()
+        rx, ry, rw, rh = self._virtual_rect()
+        hx = min(max(rx + 4, pos.x() + 18), max(rx + 4, rx + rw - label.width() - 4))
+        hy = min(max(ry + 4, pos.y() + 18), max(ry + 4, ry + rh - label.height() - 4))
+        label.move(hx, hy)
+        label.show()
+        label.raise_()
+
+    def _hide_hint(self) -> None:
+        if self._hint_window is not None:
+            self._hint_window.hide()
+
     # -- 对外操作（右键菜单 / 控制器） --------------------------------------
 
     def sync_categories(self, categories: list) -> None:
@@ -485,6 +594,8 @@ class DesktopIconOverlay(QObject):
         if mode == MODE_FREE:
             self.config.ensure_free_coords(self._available_rect())
         self.config.mode = mode
+        if mode == MODE_RING:
+            self.config.ensure_ring_center(self._categories)
         self.config.clear_offsets()
         self._schedule_save()
         self.apply_layout()
@@ -526,6 +637,9 @@ class DesktopIconOverlay(QObject):
         """拖动落点写回：旧版 free 存绝对坐标，整组布局存相对基准位置的偏移。"""
         if self._stopped or bool(self.config.layout_locked):
             return
+        # 圆环走 _on_ring_drop 的换位语义，绝不写偏移（偏移会让扇形飞出窗口）。
+        if self.config.mode == MODE_RING:
+            return
         slot = self.config.slot_for(cat_id)
         if slot is None:
             return
@@ -545,16 +659,29 @@ class DesktopIconOverlay(QObject):
         self.apply_layout()
 
     def _on_context_menu(self, cat_id: str, pos: QPoint) -> None:
-        """右键菜单：构建 → exec（强引用）→ 回调分发。"""
+        """右键菜单：构建 → exec（强引用）→ 回调分发。
+
+        图标窗嵌入 WorkerW 后不抢焦点，点桌面不会产生 Qt 失焦事件；用高频
+        轮询兜底，菜单外按下即关闭（含子菜单矩形保护）。
+        """
+        watcher: MenuDismissWatcher | None = None
         try:
             menu = ContextMenuBuilder.build(
                 self, cat_id, self.config, self._categories, self._dispatch_menu
             )
             self._menu = menu
+            watcher = MenuDismissWatcher(lambda: [self._menu] if self._menu else [])
+            watcher.dismissed.connect(menu.close)
+            self._dismiss_watcher = watcher
+            watcher.start()
             menu.exec(pos)
         except Exception as exc:  # noqa: BLE001
             logger.warning("右键菜单失败 cat=%s: %s", cat_id, exc)
         finally:
+            if watcher is not None:
+                watcher.stop()
+                watcher.dismissed.disconnect()
+            self._dismiss_watcher = None
             self._menu = None
 
     def _dispatch_menu(self, action: str, value) -> None:
@@ -567,8 +694,6 @@ class DesktopIconOverlay(QObject):
                 self.set_background(
                     value.get("style"), value.get("color"), value.get("opacity")
                 )
-        elif action == ContextMenuBuilder.ACTION_RING_CENTER:
-            self.set_ring_center(value)
         elif action == ContextMenuBuilder.ACTION_HIDE:
             self.hide_icon(str(value))
         elif action == ContextMenuBuilder.ACTION_RESTORE:

@@ -73,7 +73,7 @@ class ContextMenuBuildTests(unittest.TestCase):
         self.assertIsInstance(self.menu, QMenu)
         titles = [a.text() for a in self.menu.actions()]
         self.assertIn("布局", titles)
-        self.assertIn("圆环中心", titles)
+        self.assertNotIn("圆环中心", titles)
         self.assertIn("隐藏当前图标", titles)
         self.assertIn("恢复被隐藏图标", titles)
 
@@ -113,12 +113,21 @@ class ContextMenuBuildTests(unittest.TestCase):
             (ContextMenuBuilder.ACTION_SET_BACKGROUND, {"style": "glass", "opacity": 75}),
         )
 
-    def test_ring_center_actions_dispatch(self) -> None:
-        center_menu = self._submenu(self.menu, "圆环中心")
-        self._action(center_menu, "不放").trigger()
-        self.assertEqual(self.dispatched[-1], (ContextMenuBuilder.ACTION_RING_CENTER, None))
-        self._action(center_menu, "分类B").trigger()
-        self.assertEqual(self.dispatched[-1], (ContextMenuBuilder.ACTION_RING_CENTER, "cat_b"))
+    def test_ring_center_menu_is_removed_in_every_mode(self) -> None:
+        """圆环中心已改为默认行为，任何模式下都不再出现该菜单项。"""
+        from app.desktop_icons import MODE_RING
+        for current in (MODE_FREE, MODE_RING):
+            self.config.mode = current
+            menu = ContextMenuBuilder.build(
+                self.parent, "cat_a", self.config, self.cats,
+                lambda action, value: self.dispatched.append((action, value)),
+            )
+            titles = [a.text() for a in menu.actions()]
+            self.assertNotIn("圆环中心", titles)
+            for action in menu.actions():
+                child = action.menu()
+                if child is not None:
+                    self.assertNotIn("圆环中心", [a.text() for a in child.actions()])
 
     def test_hide_action_dispatch(self) -> None:
         self._action(self.menu, "隐藏当前图标").trigger()

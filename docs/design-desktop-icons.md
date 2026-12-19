@@ -6,6 +6,18 @@
 > **基线**：v2.0.0（Python + PySide6 / Windows）；**版本号不在本次改动范围**（仍是 `2.0.0`，PRD 的 v2.1.0 仅为建议）
 > **实现约束**：不改 `main.py` 主流程与 `app/controller.py` 既有方法语义；不改 `PanelWindow`/`PanelGrid` 内容与交互；不动分类数据与 `.order.json`；不动 `.launchers` 旧入口；不改源码态数据根行为。
 
+## 增量修订（2026-12-19 晚，优先于下文全部旧决策）
+
+- `IconSlot` 新增 `size_px`（0=跟随全局，32–128）与 `rotation`（0–360°）；`PlacedIcon` 同步透传两个字段。
+- `compute_free/row/column` 按每槽位尺寸重算紧包围盒；横条/竖条超屏仍整组自适应收缩。`compute_ring` 默认中心：配置无效/中心被隐藏时取第一个可见分类。
+- `compute()` 对 `free/ring` 直接返回基准落位：**圆环不再应用单图标偏移**（偏移是旧版“图标消失”根因）。
+- `IconWindow`/`RingWindow` 统一实现边框感应缩放（8px，箭头光标）、Ctrl+拖动旋转、操作提示信号；锁定布局时三者全部禁用。
+- `RingWindow.ring_drop(cat, target, global_pos)` 由 overlay 的 `_on_ring_drop` 处理：调用 `config.swap_categories` 换位；被拖者是中心时把目标设为新中心，原中心落到扇形槽位。
+- 新增 `app/desktop_icons/menu_dismiss.py`：40ms 轮询 `GetAsyncKeyState` + `QCursor.pos()`，点菜单矩形外即 `menu.close()`；子菜单经 `QApplication.topLevelWidgets()` 一并纳入保护。
+- 操作提示用独立 `QLabel`（Frameless + Tool + StaysOnTop + NoActivate），缩放开始时显示、松开时隐藏。
+
+---
+
 ## 增量修订（2026-12-19，优先于下文旧 D6）
 
 - 布局模式仅展示 `row | column | ring`；`free` 只作为旧配置兼容值保留。

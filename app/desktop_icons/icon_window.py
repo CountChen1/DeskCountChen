@@ -4,6 +4,7 @@
 - 无边框 / Tool / WA_ShowWithoutActivating / WS_EX_NOACTIVATE（由 desktop_host 设置）
   → 不抢焦点、不进任务栏与 Alt+Tab；
 - 是否拖动由 overlay 的“锁定布局”开关决定，与横条/竖条/圆环模式无关；
+- 每个图标支持边框缩放、Ctrl+拖动旋转，尺寸与角度持久化到槽位；
 - 圆环图标绘制为去尖角环形扇形，中心图标绘制为圆形，并设置对应窗口 mask；
 - 图标复用 ``IconCache.category_pixmap`` / ``default_icon``，与面板视觉一致。
 """
@@ -24,17 +25,27 @@ from PySide6.QtGui import (
     QPixmap,
     QPolygon,
     QRegion,
+    QTransform,
 )
 from PySide6.QtWidgets import QWidget
 
 from app.config import DRAG_THRESHOLD_PX, LABEL_MAX_CHARS
-from app.desktop_icons.layout import ICON_PADDING_PX, LABEL_HEIGHT_PX, icon_size
+from app.desktop_icons.layout import (
+    ICON_PADDING_PX,
+    LABEL_HEIGHT_PX,
+    MAX_ICON_PX,
+    MIN_ICON_PX,
+    icon_size,
+)
 
 logger = logging.getLogger(__name__)
 
 DRAG_THRESHOLD = DRAG_THRESHOLD_PX
 DEFAULT_BACKGROUND_COLOR = QColor(32, 38, 48)
 RADIUS = 10.0
+# 边框感应宽度：鼠标进入这个范围就变成缩放箭头，提示用户可拖动缩放。
+RESIZE_MARGIN_PX = 8
+ROTATION_HINT = "长按 Ctrl 键拖动图标可实现图标的旋转"
 
 
 def _rounded_polygon(points: list[QPointF], radius: float) -> QPainterPath:
@@ -69,6 +80,10 @@ class IconWindow(QWidget):
     clicked = Signal(str)
     context_menu_requested = Signal(str, QPoint)
     drag_finished = Signal(str, int, int)
+    resize_finished = Signal(str, int)
+    rotate_finished = Signal(str, float)
+    # 操作提示：非空文本 + 全局坐标显示；空文本隐藏。
+    operation_hint = Signal(str, QPoint)
 
     def __init__(self, cat, icon_cache, px: int, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -86,6 +101,7 @@ class IconWindow(QWidget):
         self._last_gx = 0
         self._last_gy = 0
         self._move_callback = None
+        self._geometry_callback = None
         self._use_qt_geometry = True
 
         self._shape = "rounded"
@@ -99,10 +115,19 @@ class IconWindow(QWidget):
         self._background_color = QColor(DEFAULT_BACKGROUND_COLOR)
         self._background_opacity = 55
 
+        # 缩放 / 旋转交互状态
+        self._mode = "none"  # none / drag / resize / rotate
+        self._resize_edge = ""
+        self._resize_px = self._px
+        self._rotation = 0.0
+        self._rotate_start_angle = 0.0
+        self._rotate_start_rotation = 0.0
+
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-        self.setMouseTracking(False)
+        # 必须在边框上悬停就能变箭头，否则用户不知道可以缩放。
+        self.setMouseTracking(True)
         self.setToolTip(self.label)
         self.resize(self._w, self._h)
 
@@ -181,6 +206,14 @@ class IconWindow(QWidget):
         self._update_mask()
         self.update()
 
+    def set_personal(self, size_px: int, rotation: float) -> None:
+        """同步单图标的尺寸与旋转（来自配置，不触发外部写回）。"""
+        px = int(size_px or 0)
+        if MIN_ICON_PX <= px <= MAX_ICON_PX:
+            self._px = px
+        self._rotation = float(rotation or 0.0) % 360.0
+        self.update()
+
     def set_placement(self, gx: int, gy: int, w: int, h: int) -> None:
         self._base_gx, self._base_gy = int(gx), int(gy)
         self._last_gx, self._last_gy = int(gx), int(gy)
@@ -194,6 +227,10 @@ class IconWindow(QWidget):
 
     def set_move_callback(self, callback) -> None:
         self._move_callback = callback
+
+    def set_geometry_callback(self, callback) -> None:
+        """缩放预览回调 ``(cat_id, x, y, w, h)``，由 overlay 处理嵌入窗口几何。"""
+        self._geometry_callback = callback
 
     def set_draggable(self, enabled: bool) -> None:
         """是否允许拖动；由“锁定布局”开关决定，与布局模式无关。"""
@@ -230,40 +267,133 @@ class IconWindow(QWidget):
                 pass
         return QPoint(ev.globalPos().x(), ev.globalPos().y())
 
+    def _edge_at(self, pos: QPoint) -> str:
+        """鼠标距边框多近时进入缩放态；返回 tl/tr/bl/br/l/r/t/b 或空串。"""
+        rect = self.rect()
+        margin = max(2, min(RESIZE_MARGIN_PX, min(rect.width(), rect.height()) // 4))
+        left = pos.x() <= margin
+        right = pos.x() >= rect.width() - margin
+        top = pos.y() <= margin
+        bottom = pos.y() >= rect.height() - margin
+        if top and left:
+            return "tl"
+        if top and right:
+            return "tr"
+        if bottom and left:
+            return "bl"
+        if bottom and right:
+            return "br"
+        if left:
+            return "l"
+        if right:
+            return "r"
+        if top:
+            return "t"
+        if bottom:
+            return "b"
+        return ""
+
+    @staticmethod
+    def _edge_cursor(edge: str) -> QCursor:
+        return {
+            "tl": QCursor(Qt.CursorShape.SizeFDiagCursor),
+            "br": QCursor(Qt.CursorShape.SizeFDiagCursor),
+            "tr": QCursor(Qt.CursorShape.SizeBDiagCursor),
+            "bl": QCursor(Qt.CursorShape.SizeBDiagCursor),
+            "l": QCursor(Qt.CursorShape.SizeHorCursor),
+            "r": QCursor(Qt.CursorShape.SizeHorCursor),
+            "t": QCursor(Qt.CursorShape.SizeVerCursor),
+            "b": QCursor(Qt.CursorShape.SizeVerCursor),
+        }.get(edge, QCursor(Qt.CursorShape.ArrowCursor))
+
+    def _angle_from_center(self, global_pos: QPoint) -> float:
+        cx = self._base_gx + self.width() / 2.0
+        cy = self._base_gy + self.height() / 2.0
+        return math.degrees(math.atan2(global_pos.y() - cy, global_pos.x() - cx))
+
     def mousePressEvent(self, ev) -> None:  # noqa: N802
         if ev.button() == Qt.MouseButton.LeftButton:
             self._pressed = True
-            self._dragging = False
             self._press_global = self._mouse_global(ev)
+            self._last_gx, self._last_gy = self._base_gx, self._base_gy
+            modifiers = ev.modifiers()
+            ctrl = bool(modifiers & Qt.KeyboardModifier.ControlModifier)
+            edge = self._edge_at(self._mouse_pos(ev))
+            if ctrl and self._draggable:
+                self._mode = "rotate"
+                self._rotate_start_angle = self._angle_from_center(self._press_global)
+                self._rotate_start_rotation = self._rotation
+            elif edge and self._draggable:
+                self._mode = "resize"
+                self._resize_edge = edge
+                self._resize_px = self._px
+                # 缩放一开始就在醒目位置提示旋转快捷键。
+                self.operation_hint.emit(ROTATION_HINT, self._press_global)
+            else:
+                self._mode = "drag"
+                self._dragging = False
             self.pressed.emit(self.cat_id)
         ev.accept()
 
     def mouseMoveEvent(self, ev) -> None:  # noqa: N802
-        if not self._pressed or not self._draggable:
+        if not self._pressed:
+            self.setCursor(self._edge_cursor(self._edge_at(self._mouse_pos(ev))))
             ev.accept()
             return
         now = self._mouse_global(ev)
         dx, dy = now.x() - self._press_global.x(), now.y() - self._press_global.y()
-        if not self._dragging and (abs(dx) > DRAG_THRESHOLD or abs(dy) > DRAG_THRESHOLD):
-            self._dragging = True
-        if self._dragging:
-            gx, gy = self._base_gx + dx, self._base_gy + dy
-            self._last_gx, self._last_gy = gx, gy
-            if self._move_callback is not None:
-                self._move_callback(self.cat_id, gx, gy)
-            elif self._use_qt_geometry:
-                self.move(gx, gy)
+        if self._mode == "rotate":
+            delta = self._angle_from_center(now) - self._rotate_start_angle
+            if delta > 180.0:
+                delta -= 360.0
+            elif delta < -180.0:
+                delta += 360.0
+            self._rotation = (self._rotate_start_rotation + delta) % 360.0
+            self.update()
+        elif self._mode == "resize":
+            edge = self._resize_edge
+            if edge in ("l", "r"):
+                delta = dx if edge == "r" else -dx
+            elif edge in ("t", "b"):
+                delta = dy if edge == "b" else -dy
+            else:
+                raw = dx if abs(dx) >= abs(dy) else dy
+                sign = 1 if edge in ("br", "tr", "r", "b") else -1
+                delta = raw * sign
+            px = max(MIN_ICON_PX, min(MAX_ICON_PX, self._resize_px + delta))
+            self._px = int(px)
+            nw, nh = icon_size(self._px)
+            if self._geometry_callback is not None:
+                self._geometry_callback(self.cat_id, self._base_gx, self._base_gy, nw, nh)
+        elif self._mode == "drag" and self._draggable:
+            if not self._dragging and (abs(dx) > DRAG_THRESHOLD or abs(dy) > DRAG_THRESHOLD):
+                self._dragging = True
+            if self._dragging:
+                gx, gy = self._base_gx + dx, self._base_gy + dy
+                self._last_gx, self._last_gy = gx, gy
+                if self._move_callback is not None:
+                    self._move_callback(self.cat_id, gx, gy)
+                elif self._use_qt_geometry:
+                    self.move(gx, gy)
         ev.accept()
 
     def mouseReleaseEvent(self, ev) -> None:  # noqa: N802
         if ev.button() == Qt.MouseButton.LeftButton and self._pressed:
-            if self._dragging:
-                self.drag_finished.emit(self.cat_id, self._last_gx, self._last_gy)
-                self._base_gx, self._base_gy = self._last_gx, self._last_gy
-            else:
-                self.clicked.emit(self.cat_id)
+            if self._mode == "resize":
+                self.resize_finished.emit(self.cat_id, int(self._px))
+                self.operation_hint.emit("", QPoint(0, 0))
+            elif self._mode == "rotate":
+                self.rotate_finished.emit(self.cat_id, float(self._rotation))
+            elif self._mode == "drag":
+                if self._dragging:
+                    self.drag_finished.emit(self.cat_id, self._last_gx, self._last_gy)
+                    self._base_gx, self._base_gy = self._last_gx, self._last_gy
+                else:
+                    self.clicked.emit(self.cat_id)
             self._pressed = False
             self._dragging = False
+            self._mode = "none"
+            self._resize_edge = ""
         ev.accept()
 
     def contextMenuEvent(self, ev) -> None:  # noqa: N802
@@ -393,7 +523,13 @@ class IconWindow(QWidget):
         painter.save()
         # 背景和边框按形状绘制，但应用图标本身不再按路径裁剪，保证图标完整。
         if not self._pixmap.isNull() and icon_area.width() > 0 and icon_area.height() > 0:
-            target = self._pixmap.scaled(
+            source = self._pixmap
+            if self._rotation:
+                source = source.transformed(
+                    QTransform().rotate(self._rotation),
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            target = source.scaled(
                 icon_area.width(), icon_area.height(),
                 Qt.AspectRatioMode.KeepAspectRatio,
                 Qt.TransformationMode.SmoothTransformation,

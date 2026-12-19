@@ -3,6 +3,10 @@
 旧实现为每个扇形创建一个窗口；扇形包围盒天然重叠，嵌入 WorkerW 后矩形窗口
 会互相遮挡，透明角也无法可靠合成。这里把整环画在一个窗口里，只按扇形做
 命中测试与 mask，既保证所有图标完整显示，也让透明间隔真正点击穿透。
+
+圆环拖动采用“槽位换位”语义：拖到另一个图标上方时两者位置互换；拖到中心
+图标上时与中心角色互换（原中心图标变成扇形）。绝不写单图标偏移——偏移会
+让扇形飞出窗口，正是旧版“图标消失”的根因。
 """
 
 from __future__ import annotations
@@ -12,23 +16,36 @@ import math
 from typing import Iterable
 
 from PySide6.QtCore import QPoint, QPointF, QRect, Qt, Signal
-from PySide6.QtGui import QColor, QCursor, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPixmap, QPolygon, QRegion
+from PySide6.QtGui import (
+    QColor, QCursor, QFontMetrics, QLinearGradient, QPainter, QPainterPath,
+    QPixmap, QPolygon, QRegion, QTransform,
+)
 from PySide6.QtWidgets import QWidget
 
 from app.config import DRAG_THRESHOLD_PX, LABEL_MAX_CHARS
-from app.desktop_icons.icon_window import DEFAULT_BACKGROUND_COLOR, _rounded_polygon
-from app.desktop_icons.layout import LABEL_HEIGHT_PX, PlacedIcon
+from app.desktop_icons.icon_window import (
+    DEFAULT_BACKGROUND_COLOR,
+    RESIZE_MARGIN_PX,
+    ROTATION_HINT,
+    _rounded_polygon,
+)
+from app.desktop_icons.layout import LABEL_HEIGHT_PX, MAX_ICON_PX, MIN_ICON_PX, PlacedIcon
 
 logger = logging.getLogger(__name__)
 
 
 class RingWindow(QWidget):
-    """整环一个窗口；内部扇形独立命中、拖动与右键。"""
+    """整环一个窗口；内部扇形独立命中、拖动、缩放与旋转。"""
 
     pressed = Signal(str)
     clicked = Signal(str)
     context_menu_requested = Signal(str, QPoint)
     drag_finished = Signal(str, int, int)
+    # 圆环专用：拖放 (被拖分类, 目标分类 or None, 全局落点)；None 表示取消。
+    ring_drop = Signal(str, object, QPoint)
+    resize_finished = Signal(str, int)
+    rotate_finished = Signal(str, float)
+    operation_hint = Signal(str, QPoint)
 
     def __init__(self, categories: Iterable, icon_cache, px: int) -> None:
         super().__init__(None)
@@ -39,6 +56,7 @@ class RingWindow(QWidget):
         self._pixmaps: dict[str, QPixmap] = {}
         self._placements: list[PlacedIcon] = []
         self._paths: dict[str, QPainterPath] = {}
+        self._styles: dict[str, tuple[int, float]] = {}
         self._origin = QPoint(0, 0)
         self._draggable = False
         self._drag_cat: str | None = None
@@ -46,6 +64,11 @@ class RingWindow(QWidget):
         self._drag_press = QPoint(0, 0)
         self._drag_delta = QPoint(0, 0)
         self._dragging = False
+        self._mode = "none"  # none / drag / resize / rotate
+        self._rotate_start_angle = 0.0
+        self._rotate_start_rotation = 0.0
+        self._resize_start_px = 0
+        self._resize_start_radius = 0.0
         self._background_style = "glass"
         self._background_color = QColor(DEFAULT_BACKGROUND_COLOR)
         self._background_opacity = 55
@@ -54,12 +77,10 @@ class RingWindow(QWidget):
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-        self.setMouseTracking(False)
+        self.setMouseTracking(True)
         self._reload_pixmaps()
 
     def _reload_pixmaps(self) -> None:
-        from PySide6.QtGui import QPixmap
-
         self._pixmaps.clear()
         for cat in self._categories:
             cat_id = str(getattr(cat, "id", ""))
@@ -86,6 +107,11 @@ class RingWindow(QWidget):
         self._reload_pixmaps()
         self.update()
 
+    def set_styles(self, styles: dict[str, tuple[int, float]]) -> None:
+        """每个分类的 ``(size_px, rotation)``；圆环内只影响图标绘制。"""
+        self._styles = dict(styles)
+        self.update()
+
     def set_background(self, style: str, color: QColor | str, opacity: int) -> None:
         self._background_style = "transparent" if str(style) == "transparent" else "glass"
         self._background_color = QColor(color) if isinstance(color, QColor) else QColor(str(color))
@@ -102,14 +128,20 @@ class RingWindow(QWidget):
             self._drag_cat = None
             self._dragging = False
             self._drag_delta = QPoint(0, 0)
+            self._mode = "none"
             self.update()
 
     def set_use_qt_geometry(self, enabled: bool) -> None:
         self._use_qt_geometry = bool(enabled)
 
+    def _shape_center(self, placed: PlacedIcon) -> QPointF:
+        return QPointF(
+            placed.shape_cx + placed.x - self._origin.x(),
+            placed.shape_cy + placed.y - self._origin.y(),
+        )
+
     def _local_path(self, placed: PlacedIcon) -> QPainterPath:
-        cx = placed.shape_cx + placed.x - self._origin.x()
-        cy = placed.shape_cy + placed.y - self._origin.y()
+        cx, cy = self._shape_center(placed).x(), self._shape_center(placed).y()
         if placed.shape == "center" and placed.outer_radius > 0:
             path = QPainterPath()
             path.addEllipse(QPointF(cx, cy), placed.outer_radius, placed.outer_radius)
@@ -161,8 +193,9 @@ class RingWindow(QWidget):
         self.update()
 
     def _content_rects(self, placed: PlacedIcon) -> tuple[QRect, QRect]:
-        cx = placed.shape_cx + placed.x - self._origin.x()
-        cy = placed.shape_cy + placed.y - self._origin.y()
+        center = self._shape_center(placed)
+        cx, cy = center.x(), center.y()
+        style_px, _ = self._styles.get(placed.cat_id, (placed.size_px, 0.0))
         if placed.shape == "center" and placed.outer_radius > 0:
             r = placed.outer_radius
             side = max(8, int(r * 1.05))
@@ -174,7 +207,11 @@ class RingWindow(QWidget):
         thickness = placed.outer_radius - placed.inner_radius
         mid_r = placed.inner_radius + thickness * 0.50
         angular_width = max(12.0, placed.span * mid_r)
-        side = max(12, int(min(thickness * 0.56, angular_width * 0.56, self._px * 1.10)))
+        # 单图标缩放：在扇形可用半径内放大/缩小图标区。
+        scale = 1.0
+        if MIN_ICON_PX <= style_px <= MAX_ICON_PX:
+            scale = style_px / float(max(16, self._px))
+        side = max(12, int(min(thickness * 0.56, angular_width * 0.56, self._px * 1.10) * scale))
         ix = cx + mid_r * math.cos(placed.angle)
         iy = cy + mid_r * math.sin(placed.angle)
         icon = QRect(int(ix - side / 2), int(iy - side / 2), side, side)
@@ -213,9 +250,29 @@ class RingWindow(QWidget):
     def _placement(self, cat_id: str) -> PlacedIcon | None:
         return next((p for p in self._placements if p.cat_id == cat_id), None)
 
+    def _radial_distance(self, placed: PlacedIcon, pos: QPoint) -> float:
+        center = self._shape_center(placed)
+        return math.hypot(pos.x() - center.x(), pos.y() - center.y())
+
+    def _angle_from_center(self, placed: PlacedIcon, global_pos: QPoint) -> float:
+        center = self._shape_center(placed)
+        gx = self._origin.x() + center.x()
+        gy = self._origin.y() + center.y()
+        return math.degrees(math.atan2(global_pos.y() - gy, global_pos.x() - gx))
+
+    def _border_hit(self, placed: PlacedIcon, pos: QPoint) -> bool:
+        """鼠标是否靠近该图标的外缘（缩放感应区）。"""
+        if placed is None:
+            return False
+        r = self._radial_distance(placed, pos)
+        if placed.shape == "center":
+            return abs(r - placed.outer_radius) <= max(RESIZE_MARGIN_PX, placed.outer_radius * 0.14)
+        return abs(r - placed.outer_radius) <= max(RESIZE_MARGIN_PX, placed.outer_radius * 0.08)
+
     def mousePressEvent(self, ev) -> None:  # noqa: N802
         if ev.button() == Qt.MouseButton.LeftButton:
-            cat_id = self._hit(self._mouse_pos(ev))
+            local = self._mouse_pos(ev)
+            cat_id = self._hit(local)
             if cat_id is None:
                 ev.ignore()
                 return
@@ -225,33 +282,91 @@ class RingWindow(QWidget):
             self._drag_press = self._mouse_global(ev)
             self._drag_delta = QPoint(0, 0)
             self._dragging = False
+            self._mode = "drag"
+            if self._draggable and bool(ev.modifiers() & Qt.KeyboardModifier.ControlModifier):
+                self._mode = "rotate"
+                self._rotate_start_angle = self._angle_from_center(placed, self._drag_press)
+                self._rotate_start_rotation = self._styles.get(
+                    cat_id, (self._px, placed.rotation if placed else 0.0)
+                )[1]
+            elif self._draggable and placed is not None and self._border_hit(placed, local):
+                self._mode = "resize"
+                self._resize_start_px = self._styles.get(cat_id, (self._px, 0.0))[0] or self._px
+                self._resize_start_radius = self._radial_distance(placed, local)
+                self.operation_hint.emit(ROTATION_HINT, self._drag_press)
             self.pressed.emit(cat_id)
         ev.accept()
 
     def mouseMoveEvent(self, ev) -> None:  # noqa: N802
-        if self._drag_cat is None or not self._draggable:
+        if self._drag_cat is None:
+            local = self._mouse_pos(ev)
+            placed = self._placement(self._hit(local) or "")
+            self.setCursor(QCursor(Qt.CursorShape.SizeFDiagCursor)
+                           if placed is not None and self._border_hit(placed, local)
+                           else QCursor(Qt.CursorShape.ArrowCursor))
+            ev.accept()
+            return
+        if not self._draggable:
             ev.accept()
             return
         now = self._mouse_global(ev)
         dx, dy = now.x() - self._drag_press.x(), now.y() - self._drag_press.y()
-        if not self._dragging and (abs(dx) > DRAG_THRESHOLD_PX or abs(dy) > DRAG_THRESHOLD_PX):
-            self._dragging = True
-        if self._dragging:
-            self._drag_delta = QPoint(dx, dy)
+        if self._mode == "rotate":
+            placed = self._placement(self._drag_cat)
+            if placed is None:
+                ev.accept()
+                return
+            delta = self._angle_from_center(placed, now) - self._rotate_start_angle
+            if delta > 180.0:
+                delta -= 360.0
+            elif delta < -180.0:
+                delta += 360.0
+            angle = (self._rotate_start_rotation + delta) % 360.0
+            old = self._styles.get(self._drag_cat, (self._px, 0.0))
+            self._styles[self._drag_cat] = (old[0], angle)
             self.update()
+        elif self._mode == "resize":
+            placed = self._placement(self._drag_cat)
+            if placed is not None:
+                delta_r = self._radial_distance(placed, self._mouse_pos(ev)) - self._resize_start_radius
+                px = max(MIN_ICON_PX, min(MAX_ICON_PX, self._resize_start_px + delta_r))
+                old = self._styles.get(self._drag_cat, (self._px, 0.0))
+                self._styles[self._drag_cat] = (int(px), old[1])
+                self.update()
+        else:
+            if not self._dragging and (abs(dx) > DRAG_THRESHOLD_PX or abs(dy) > DRAG_THRESHOLD_PX):
+                self._dragging = True
+            if self._dragging:
+                self._drag_delta = QPoint(dx, dy)
+                self.update()
         ev.accept()
 
     def mouseReleaseEvent(self, ev) -> None:  # noqa: N802
         if ev.button() == Qt.MouseButton.LeftButton and self._drag_cat is not None:
             cat_id = self._drag_cat
-            if self._dragging:
-                self.drag_finished.emit(cat_id, self._drag_origin.x() + self._drag_delta.x(),
-                                        self._drag_origin.y() + self._drag_delta.y())
+            if self._mode == "resize":
+                px, _ = self._styles.get(cat_id, (self._px, 0.0))
+                self.resize_finished.emit(cat_id, int(px))
+                self.operation_hint.emit("", QPoint(0, 0))
+            elif self._mode == "rotate":
+                _, angle = self._styles.get(cat_id, (self._px, 0.0))
+                self.rotate_finished.emit(cat_id, float(angle))
+            elif self._dragging:
+                # 环形拖放只看落点命中的分类：命中自己/空处 = 取消，绝不写偏移。
+                drop_local = QPoint(
+                    self._mouse_global(ev).x() - self._origin.x(),
+                    self._mouse_global(ev).y() - self._origin.y(),
+                )
+                target = self._hit(drop_local)
+                if target == cat_id:
+                    target = None
+                self.ring_drop.emit(cat_id, target, self._mouse_global(ev))
             else:
                 self.clicked.emit(cat_id)
             self._drag_cat = None
             self._dragging = False
             self._drag_delta = QPoint(0, 0)
+            self._mode = "none"
         ev.accept()
 
     def contextMenuEvent(self, ev) -> None:  # noqa: N802
@@ -305,6 +420,12 @@ class RingWindow(QWidget):
             text_color = QColor(32, 38, 48) if luminance > 0.62 else QColor(245, 247, 250)
             pixmap = self._pixmaps.get(cat_id, QPixmap())
             if not pixmap.isNull() and icon_rect.width() > 0 and icon_rect.height() > 0:
+                _, rotation = self._styles.get(cat_id, (self._px, placed.rotation))
+                if rotation:
+                    pixmap = pixmap.transformed(
+                        QTransform().rotate(rotation),
+                        Qt.TransformationMode.SmoothTransformation,
+                    )
                 target = pixmap.scaled(icon_rect.width(), icon_rect.height(),
                                        Qt.AspectRatioMode.KeepAspectRatio,
                                        Qt.TransformationMode.SmoothTransformation)

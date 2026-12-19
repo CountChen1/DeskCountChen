@@ -25,6 +25,8 @@ from app.desktop_icons import MODE_FREE, MODE_RING, MODE_ROW, MODE_COLUMN
 ICON_PADDING_PX = 6
 LABEL_HEIGHT_PX = 22
 DEFAULT_ICON_PX = 64
+MIN_ICON_PX = 32
+MAX_ICON_PX = 128
 DEFAULT_GAP_PX = 12
 
 # 首次自由布局默认坐标：从可用区左上角内缩后做网格排布，逐个避让已占用坐标
@@ -54,6 +56,28 @@ class PlacedIcon:
     outer_radius: float = 0.0
     shape_cx: float = 0.0
     shape_cy: float = 0.0
+    # 单图标个性化（缩放 / 旋转），由槽位配置透传给绘制层。
+    size_px: int = 0
+    rotation: float = 0.0
+
+
+def slot_px(slot: Any, default_px: int) -> int:
+    """槽位覆盖尺寸；非法 / 0 时回退全局 icon_px。"""
+    try:
+        px = int(getattr(slot, "size_px", 0) or 0)
+    except (TypeError, ValueError):
+        return max(16, int(default_px))
+    if MIN_ICON_PX <= px <= MAX_ICON_PX:
+        return px
+    return max(16, int(default_px))
+
+
+def slot_rotation(slot: Any) -> float:
+    """槽位旋转角度（顺时针，归一化到 0–360）。"""
+    try:
+        return float(getattr(slot, "rotation", 0.0) or 0.0) % 360.0
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def icon_size(icon_px: int) -> tuple[int, int]:
@@ -321,16 +345,23 @@ def compute_free(
     fills = assign_free_coords(ordered, w, h, virtual_rect)
     for slot in occupied_slots(ordered, categories):
         index = int(getattr(slot, "index", 0) or 0)
+        iw, ih = icon_size(slot_px(slot, _px_from_wh(w)))
         if index in fills:
             x, y = fills[index]
         else:
             x, y = int(getattr(slot, "x", 0) or 0), int(getattr(slot, "y", 0) or 0)
-        x, y = clamp_point(x, y, w, h, virtual_rect)
+        x, y = clamp_point(x, y, iw, ih, virtual_rect)
         result.append(PlacedIcon(
             cat_id=str(getattr(slot, "cat_id")),
-            slot_index=index, x=x, y=y, w=w, h=h,
+            slot_index=index, x=x, y=y, w=iw, h=ih,
+            size_px=slot_px(slot, _px_from_wh(w)), rotation=slot_rotation(slot),
         ))
     return result
+
+
+def _px_from_wh(w: int) -> int:
+    """由窗口宽反推全局 icon_px（w = px + 2*padding）。"""
+    return max(16, int(w) - 2 * ICON_PADDING_PX)
 
 
 def fit_strip_size(
@@ -400,23 +431,48 @@ def compute_row(
     n = len(ordered)
     if n == 0:
         return []
-    iw, ih, actual_gap = fit_strip_size(n, w, h, aw, ah, gap)
-    total_w = n * iw + (n - 1) * actual_gap
+    default_px = _px_from_wh(w)
+    sizes = [icon_size(slot_px(slot, default_px)) for slot in ordered]
+    total_w = sum(pair[0] for pair in sizes) + (n - 1) * gap
+    max_h = max(pair[1] for pair in sizes)
+    actual_gap = gap
+    if total_w > aw:
+        if n > 1:
+            room = aw - sum(pair[0] for pair in sizes)
+            actual_gap = max(0, min(actual_gap, room // (n - 1)))
+        total_w = sum(pair[0] for pair in sizes) + (n - 1) * actual_gap
+        if total_w > aw:
+            scale = aw / float(total_w)
+            sizes = [(max(1, int(pair[0] * scale)), max(1, int(pair[1] * scale)))
+                     for pair in sizes]
+            actual_gap = 0
+            total_w = sum(pair[0] for pair in sizes)
+            max_h = max(pair[1] for pair in sizes)
+    if max_h > ah:
+        scale = ah / float(max_h)
+        sizes = [(max(1, int(pair[0] * scale)), max(1, int(pair[1] * scale)))
+                 for pair in sizes]
+        max_h = max(pair[1] for pair in sizes)
+        actual_gap = 0
+        total_w = sum(pair[0] for pair in sizes)
     start_x = ax + (aw - total_w) // 2
-    base_y = ay + ah - ih - DEFAULT_GAP_PX
+    base_y = ay + ah - max_h - DEFAULT_GAP_PX
     # 只对整组锚点 clamp 一次（整组已保证装得下）
-    start_x, base_y = clamp_point(start_x, base_y, total_w, ih, (ax, ay, aw, ah))
+    start_x, base_y = clamp_point(start_x, base_y, total_w, max_h, (ax, ay, aw, ah))
     ids = _category_ids(categories)
     result: list[PlacedIcon] = []
+    cursor_x = start_x
     for k, slot in enumerate(ordered):
+        iw, ih = sizes[k]
         cat_id = getattr(slot, "cat_id", None)
-        if not cat_id or cat_id not in ids or bool(getattr(slot, "hidden", False)):
-            continue
-        result.append(PlacedIcon(
-            cat_id=str(cat_id),
-            slot_index=int(getattr(slot, "index", 0) or 0),
-            x=start_x + k * (iw + actual_gap), y=base_y, w=iw, h=ih,
-        ))
+        if cat_id and cat_id in ids and not bool(getattr(slot, "hidden", False)):
+            result.append(PlacedIcon(
+                cat_id=str(cat_id),
+                slot_index=int(getattr(slot, "index", 0) or 0),
+                x=cursor_x, y=base_y, w=iw, h=ih,
+                size_px=slot_px(slot, default_px), rotation=slot_rotation(slot),
+            ))
+        cursor_x += iw + actual_gap
     return result
 
 
@@ -437,22 +493,47 @@ def compute_column(
     n = len(ordered)
     if n == 0:
         return []
-    ih, iw, actual_gap = fit_strip_size(n, h, w, ah, aw, gap)
-    total_h = n * ih + (n - 1) * actual_gap
+    default_px = _px_from_wh(w)
+    sizes = [icon_size(slot_px(slot, default_px)) for slot in ordered]
+    total_h = sum(pair[1] for pair in sizes) + (n - 1) * gap
+    max_w = max(pair[0] for pair in sizes)
+    actual_gap = gap
+    if total_h > ah:
+        if n > 1:
+            room = ah - sum(pair[1] for pair in sizes)
+            actual_gap = max(0, min(actual_gap, room // (n - 1)))
+        total_h = sum(pair[1] for pair in sizes) + (n - 1) * actual_gap
+        if total_h > ah:
+            scale = ah / float(total_h)
+            sizes = [(max(1, int(pair[0] * scale)), max(1, int(pair[1] * scale)))
+                     for pair in sizes]
+            actual_gap = 0
+            total_h = sum(pair[1] for pair in sizes)
+            max_w = max(pair[0] for pair in sizes)
+    if max_w > aw:
+        scale = aw / float(max_w)
+        sizes = [(max(1, int(pair[0] * scale)), max(1, int(pair[1] * scale)))
+                 for pair in sizes]
+        max_w = max(pair[0] for pair in sizes)
+        actual_gap = 0
+        total_h = sum(pair[1] for pair in sizes)
     start_y = ay + (ah - total_h) // 2
-    base_x = ax + aw - iw - DEFAULT_GAP_PX
-    base_x, start_y = clamp_point(base_x, start_y, iw, total_h, (ax, ay, aw, ah))
+    base_x = ax + aw - max_w - DEFAULT_GAP_PX
+    base_x, start_y = clamp_point(base_x, start_y, max_w, total_h, (ax, ay, aw, ah))
     ids = _category_ids(categories)
     result: list[PlacedIcon] = []
+    cursor_y = start_y
     for k, slot in enumerate(ordered):
+        iw, ih = sizes[k]
         cat_id = getattr(slot, "cat_id", None)
-        if not cat_id or cat_id not in ids or bool(getattr(slot, "hidden", False)):
-            continue
-        result.append(PlacedIcon(
-            cat_id=str(cat_id),
-            slot_index=int(getattr(slot, "index", 0) or 0),
-            x=base_x, y=start_y + k * (ih + actual_gap), w=iw, h=ih,
-        ))
+        if cat_id and cat_id in ids and not bool(getattr(slot, "hidden", False)):
+            result.append(PlacedIcon(
+                cat_id=str(cat_id),
+                slot_index=int(getattr(slot, "index", 0) or 0),
+                x=base_x, y=cursor_y, w=iw, h=ih,
+                size_px=slot_px(slot, default_px), rotation=slot_rotation(slot),
+            ))
+        cursor_y += ih + actual_gap
     return result
 
 
@@ -498,22 +579,25 @@ def compute_ring(
     ids = _category_ids(categories)
 
     center_cat: str | None = None
-    center_enabled = False
     if isinstance(center, str):
-        center_enabled, center_cat = bool(center), center
+        center_cat = center or None
     elif center is not None:
-        center_enabled = bool(getattr(center, "enabled", False))
         raw = getattr(center, "cat_id", None)
         center_cat = str(raw) if raw else None
-    if center_enabled and center_cat and center_cat not in ids:
-        center_cat = None
+    # 圆环默认必须有中心图标：配置无效 / 中心被隐藏时，自动选第一个可见分类。
     if center_cat:
         center_slot = next(
             (s for s in ordered if getattr(s, "cat_id", None) == center_cat), None
         )
-        if center_slot is None or bool(getattr(center_slot, "hidden", False)):
+        if center_slot is None or center_slot.cat_id not in ids or bool(getattr(center_slot, "hidden", False)):
             center_cat = None
-    center_enabled = bool(center_enabled and center_cat)
+    if not center_cat:
+        center_cat = next(
+            (str(s.cat_id) for s in ordered
+             if getattr(s, "cat_id", None) in ids and not bool(getattr(s, "hidden", False))),
+            None,
+        )
+    center_enabled = bool(center_cat)
 
     if radius is None:
         outer = max(24.0, min(aw, ah) / 2.0 - 24.0)
@@ -529,6 +613,7 @@ def compute_ring(
         inner = max(12.0, outer * 0.45)
 
     result: list[PlacedIcon] = []
+    default_px = _px_from_wh(w)
     if n:
         span = 2.0 * math.pi * 0.92 / n
         for k, slot in enumerate(ordered):
@@ -555,6 +640,7 @@ def compute_ring(
                 shape="ring_sector", angle=angle, span=span,
                 inner_radius=inner, outer_radius=outer,
                 shape_cx=cx - x, shape_cy=cy - y,
+                size_px=slot_px(slot, default_px), rotation=slot_rotation(slot),
             ))
 
     if center_enabled and center_cat:
@@ -562,11 +648,14 @@ def compute_ring(
         x = int(math.floor(cx - center_radius)) - pad
         y = int(math.floor(cy - center_radius)) - pad
         size = int(math.ceil(center_radius * 2.0)) + pad * 2
+        center_slot = next((s for s in ordered if getattr(s, "cat_id", None) == center_cat), None)
         result.append(PlacedIcon(
             cat_id=str(center_cat), slot_index=-1,
             x=x, y=y, w=size, h=size, is_center=True,
             shape="center", outer_radius=center_radius,
             shape_cx=center_radius + pad, shape_cy=center_radius + pad,
+            size_px=slot_px(center_slot, default_px) if center_slot else 0,
+            rotation=slot_rotation(center_slot) if center_slot else 0.0,
         ))
     return result
 
@@ -593,7 +682,9 @@ def compute_base(config: Any, categories: Sequence[Any], screens: Sequence[Any])
 def compute(config: Any, categories: Sequence[Any], screens: Sequence[Any]) -> list[PlacedIcon]:
     """按配置模式 + 单图标偏移计算最终落位（纯函数入口）。"""
     base = compute_base(config, categories, screens)
-    if str(getattr(config, "mode", MODE_ROW)) == MODE_FREE:
+    mode = str(getattr(config, "mode", MODE_ROW) or MODE_ROW)
+    # free 用绝对坐标；ring 用槽位换位（偏移会让扇形飞出窗口而"消失"）。
+    if mode == MODE_FREE or mode == MODE_RING:
         return base
     if bool(getattr(config, "layout_locked", False)):
         return base
@@ -615,6 +706,7 @@ def compute(config: Any, categories: Sequence[Any], screens: Sequence[Any]) -> l
                 shape=placed.shape, angle=placed.angle, span=placed.span,
                 inner_radius=placed.inner_radius, outer_radius=placed.outer_radius,
                 shape_cx=placed.shape_cx, shape_cy=placed.shape_cy,
+                size_px=placed.size_px, rotation=placed.rotation,
             )
         x, y = clamp_point(placed.x, placed.y, placed.w, placed.h, virtual)
         if (x, y) != (placed.x, placed.y):
@@ -624,6 +716,7 @@ def compute(config: Any, categories: Sequence[Any], screens: Sequence[Any]) -> l
                 shape=placed.shape, angle=placed.angle, span=placed.span,
                 inner_radius=placed.inner_radius, outer_radius=placed.outer_radius,
                 shape_cx=placed.shape_cx, shape_cy=placed.shape_cy,
+                size_px=placed.size_px, rotation=placed.rotation,
             )
         result.append(placed)
     return result

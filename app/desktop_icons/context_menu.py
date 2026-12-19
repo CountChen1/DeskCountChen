@@ -1,4 +1,4 @@
-"""图标右键菜单构建（布局 / 圆环中心 / 隐藏 / 恢复）。
+"""图标右键菜单构建（布局 / 锁定 / 背景 / 隐藏 / 恢复）。
 
 菜单只构建并回调 ``dispatch(action, value)``，不直接改配置或窗口，
 保持与 overlay 的低耦合；QMenu 由调用方强引用到 exec 结束。
@@ -11,7 +11,7 @@ from typing import Any, Callable
 from PySide6.QtGui import QAction, QColor
 from PySide6.QtWidgets import QColorDialog, QMenu
 
-from app.desktop_icons import LAYOUT_MODES, MODE_LABELS, MODE_RING
+from app.desktop_icons import LAYOUT_MODES, MODE_LABELS
 
 
 class ContextMenuBuilder:
@@ -20,7 +20,6 @@ class ContextMenuBuilder:
     ACTION_SET_MODE = "set_mode"
     ACTION_SET_LOCKED = "set_locked"
     ACTION_SET_BACKGROUND = "set_background"
-    ACTION_RING_CENTER = "ring_center"
     ACTION_HIDE = "hide_icon"
     ACTION_RESTORE = "restore_icon"
 
@@ -135,33 +134,6 @@ class ContextMenuBuilder:
                 )
             )
             opacity_menu.addAction(action)
-
-        # 3) 圆环中心（不放 + 全部分类，单选）
-        center_menu = menu.addMenu("圆环中心")
-        center_menu.setEnabled(current_mode == MODE_RING)
-        center = getattr(config, "ring_center", None)
-        center_enabled = bool(getattr(center, "enabled", False))
-        center_cat = getattr(center, "cat_id", None)
-
-        none_action = QAction("不放", center_menu)
-        none_action.setCheckable(True)
-        none_action.setChecked(not center_enabled or not center_cat)
-        none_action.triggered.connect(
-            lambda _checked=False: dispatch(ContextMenuBuilder.ACTION_RING_CENTER, None)
-        )
-        center_menu.addAction(none_action)
-
-        for cat in categories:
-            cid = ContextMenuBuilder._cat_id(cat)
-            if not cid:
-                continue
-            action = QAction(ContextMenuBuilder._label(cat) or cid, center_menu)
-            action.setCheckable(True)
-            action.setChecked(center_enabled and center_cat == cid)
-            action.triggered.connect(
-                lambda _checked=False, c=cid: dispatch(ContextMenuBuilder.ACTION_RING_CENTER, c)
-            )
-            center_menu.addAction(action)
 
         menu.addSeparator()
 

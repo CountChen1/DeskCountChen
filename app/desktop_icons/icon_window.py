@@ -1,19 +1,30 @@
-"""单个桌面分类图标窗口（紧包围盒 QWidget）。
+"""单个桌面分类图标窗口。
 
 - 窗口矩形 = 图标 + 文字 + 内边距，矩形外没有窗口 → 完全穿透桌面；
 - 无边框 / Tool / WA_ShowWithoutActivating / WS_EX_NOACTIVATE（由 desktop_host 设置）
   → 不抢焦点、不进任务栏与 Alt+Tab；
-- 仅自由布局可拖动（阈值 4px）；拖动实时位置由 overlay 的回调经 Win32 落位，
-  松手发 ``drag_finished`` 由 overlay 持久化；
+- 是否拖动由 overlay 的“锁定布局”开关决定，与横条/竖条/圆环模式无关；
+- 圆环图标绘制为去尖角环形扇形，中心图标绘制为圆形，并设置对应窗口 mask；
 - 图标复用 ``IconCache.category_pixmap`` / ``default_icon``，与面板视觉一致。
 """
 
 from __future__ import annotations
 
 import logging
+import math
 
-from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QCursor, QFontMetrics, QPainter, QPainterPath, QPixmap
+from PySide6.QtCore import QPoint, QPointF, QRect, QSize, Qt, Signal
+from PySide6.QtGui import (
+    QColor,
+    QCursor,
+    QFontMetrics,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPixmap,
+    QPolygon,
+    QRegion,
+)
 from PySide6.QtWidgets import QWidget
 
 from app.config import DRAG_THRESHOLD_PX, LABEL_MAX_CHARS
@@ -21,11 +32,34 @@ from app.desktop_icons.layout import ICON_PADDING_PX, LABEL_HEIGHT_PX, icon_size
 
 logger = logging.getLogger(__name__)
 
-DRAG_THRESHOLD = DRAG_THRESHOLD_PX  # 硬性 4px（与全局配置常量一致，不另立魔法数）
-BACKGROUND_COLOR = QColor(248, 249, 251, 210)
-BORDER_COLOR = QColor(255, 255, 255, 120)
-TEXT_COLOR = QColor(38, 42, 48)
+DRAG_THRESHOLD = DRAG_THRESHOLD_PX
+DEFAULT_BACKGROUND_COLOR = QColor(32, 38, 48)
 RADIUS = 10.0
+
+
+def _rounded_polygon(points: list[QPointF], radius: float) -> QPainterPath:
+    """把多边形各尖角改为二次曲线圆角，得到“去掉尖角”的扇形边框。"""
+    path = QPainterPath()
+    if len(points) < 3:
+        return path
+    count = len(points)
+    for i, current in enumerate(points):
+        prev = points[(i - 1) % count]
+        nxt = points[(i + 1) % count]
+        v1, v2 = prev - current, nxt - current
+        len1, len2 = math.hypot(v1.x(), v1.y()), math.hypot(v2.x(), v2.y())
+        if len1 < 0.001 or len2 < 0.001:
+            continue
+        cut = min(radius, len1 / 2.0, len2 / 2.0)
+        p1 = current + v1 * (cut / len1)
+        p2 = current + v2 * (cut / len2)
+        if i == 0:
+            path.moveTo(p1)
+        else:
+            path.lineTo(p1)
+        path.quadTo(current, p2)
+    path.closeSubpath()
+    return path
 
 
 class IconWindow(QWidget):
@@ -52,8 +86,18 @@ class IconWindow(QWidget):
         self._last_gx = 0
         self._last_gy = 0
         self._move_callback = None
-        # 嵌入桌面宿主后几何走 Win32；未嵌入（离屏测试 / L2 降级）走 Qt
         self._use_qt_geometry = True
+
+        self._shape = "rounded"
+        self._angle = 0.0
+        self._span = 0.0
+        self._inner_radius = 0.0
+        self._outer_radius = 0.0
+        self._shape_cx = 0.0
+        self._shape_cy = 0.0
+        self._background_style = "glass"
+        self._background_color = QColor(DEFAULT_BACKGROUND_COLOR)
+        self._background_opacity = 55
 
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
@@ -69,14 +113,12 @@ class IconWindow(QWidget):
 
     @staticmethod
     def _signature(cat) -> tuple[str, str]:
-        """分类身份签名（label / image 变化才需要重建图标文本与 pixmap）。"""
         return (
             str(getattr(cat, "label", "") or getattr(cat, "dir", "") or ""),
             str(getattr(cat, "image", "") or ""),
         )
 
     def refresh_category(self, cat, icon_cache, px: int) -> None:
-        """分类重命名 / 换图标后刷新内容（无变化则零开销）。"""
         signature = self._signature(cat)
         if signature == self._cat_signature:
             return
@@ -86,14 +128,12 @@ class IconWindow(QWidget):
         self.set_icon(self._load_pixmap(cat, icon_cache))
         self.update()
 
-
     def _load_pixmap(self, cat, icon_cache) -> QPixmap:
-        """取分类图标；失败回退默认图标，再失败返回空图（paintEvent 画占位）。"""
         try:
             pixmap = icon_cache.category_pixmap(cat, self._px)
             if isinstance(pixmap, QPixmap) and not pixmap.isNull():
                 return pixmap
-        except Exception as exc:  # noqa: BLE001 - 图标源异常不能拖垮图标层
+        except Exception as exc:  # noqa: BLE001
             logger.warning("分类图标加载失败 cat=%s: %s", self.cat_id, exc)
         try:
             pixmap = icon_cache.default_icon(self._px)
@@ -104,41 +144,70 @@ class IconWindow(QWidget):
         return QPixmap()
 
     def set_icon(self, pixmap: QPixmap) -> None:
-        """替换图标（缩放保持比例，不放大模糊图）。"""
-        if isinstance(pixmap, QPixmap) and not pixmap.isNull():
-            self._pixmap = pixmap
-        else:
-            self._pixmap = QPixmap()
+        self._pixmap = pixmap if isinstance(pixmap, QPixmap) and not pixmap.isNull() else QPixmap()
+        self.update()
+
+    def set_background(self, style: str, color: QColor | str, opacity: int) -> None:
+        self._background_style = "transparent" if str(style) == "transparent" else "glass"
+        self._background_color = QColor(color) if isinstance(color, QColor) else QColor(str(color))
+        if not self._background_color.isValid():
+            self._background_color = QColor(DEFAULT_BACKGROUND_COLOR)
+        self._background_opacity = max(0, min(100, int(opacity)))
+        if self._background_style == "transparent":
+            self._background_opacity = 0
+        self.update()
+
+    def configure_shape(
+        self,
+        shape: str,
+        *,
+        angle: float = 0.0,
+        span: float = 0.0,
+        inner_radius: float = 0.0,
+        outer_radius: float = 0.0,
+        shape_cx: float = 0.0,
+        shape_cy: float = 0.0,
+    ) -> None:
+        """设置外观几何；ring_sector/center 会同步更新窗口 mask。"""
+        self._shape = shape if shape in ("rounded", "ring_sector", "center") else "rounded"
+        self._angle = float(angle)
+        self._span = max(0.0, float(span))
+        self._inner_radius = max(0.0, float(inner_radius))
+        self._outer_radius = max(0.0, float(outer_radius))
+        self._shape_cx = float(shape_cx)
+        self._shape_cy = float(shape_cy)
+        self._update_mask()
         self.update()
 
     def set_placement(self, gx: int, gy: int, w: int, h: int) -> None:
-        """记录全局逻辑落位；未嵌入桌面时用 Qt setGeometry，嵌入后只记坐标。"""
         self._base_gx, self._base_gy = int(gx), int(gy)
         self._last_gx, self._last_gy = int(gx), int(gy)
         self._w, self._h = max(1, int(w)), max(1, int(h))
         if self._use_qt_geometry:
             self.setGeometry(QRect(self._base_gx, self._base_gy, self._w, self._h))
+        self._update_mask()
 
     def set_use_qt_geometry(self, enabled: bool) -> None:
-        """设置几何更新方式（嵌入桌面后必须关掉 Qt move）。"""
         self._use_qt_geometry = bool(enabled)
 
     def set_move_callback(self, callback) -> None:
-        """设置拖动实时落位回调 ``(cat_id, gx, gy) -> None``（由 overlay 提供）。"""
         self._move_callback = callback
 
     def set_draggable(self, enabled: bool) -> None:
-        """仅自由布局为 True；整组布局拖拽不产生换序（D6）。"""
+        """是否允许拖动；由“锁定布局”开关决定，与布局模式无关。"""
         self._draggable = bool(enabled)
 
-    def sizeHint(self) -> QSize:  # noqa: N802 - Qt 命名
+    def sizeHint(self) -> QSize:  # noqa: N802
         return QSize(self._w, self._h)
+
+    def resizeEvent(self, ev) -> None:  # noqa: N802
+        super().resizeEvent(ev)
+        self._update_mask()
 
     # -- 鼠标 ---------------------------------------------------------------
 
     @staticmethod
     def _mouse_pos(ev) -> QPoint:
-        """Qt6 ``position()`` / Qt5 ``pos()`` 兼容取值。"""
         getter = getattr(ev, "position", None)
         if callable(getter):
             try:
@@ -188,7 +257,6 @@ class IconWindow(QWidget):
         if ev.button() == Qt.MouseButton.LeftButton and self._pressed:
             if self._dragging:
                 self.drag_finished.emit(self.cat_id, self._last_gx, self._last_gy)
-                # 落点成为下一次拖动的基准，避免下次拖动跳回旧位置
                 self._base_gx, self._base_gy = self._last_gx, self._last_gy
             else:
                 self.clicked.emit(self.cat_id)
@@ -203,8 +271,90 @@ class IconWindow(QWidget):
 
     # -- 绘制 ---------------------------------------------------------------
 
+    def _sector_points(self) -> list[QPointF]:
+        start, end = self._angle - self._span / 2.0, self._angle + self._span / 2.0
+        steps = 24
+        points: list[QPointF] = []
+        for i in range(steps + 1):
+            a = start + (end - start) * i / steps
+            points.append(QPointF(
+                self._shape_cx + self._outer_radius * math.cos(a),
+                self._shape_cy + self._outer_radius * math.sin(a),
+            ))
+        for i in range(steps, -1, -1):
+            a = start + (end - start) * i / steps
+            points.append(QPointF(
+                self._shape_cx + self._inner_radius * math.cos(a),
+                self._shape_cy + self._inner_radius * math.sin(a),
+            ))
+        return points
+
+    def _shape_path(self) -> QPainterPath:
+        rect = self.rect()
+        if self._shape == "ring_sector" and self._outer_radius > 0:
+            return _rounded_polygon(self._sector_points(), max(3.0, min(10.0, rect.width() / 40.0)))
+        if self._shape == "center" and self._outer_radius > 0:
+            path = QPainterPath()
+            r = self._outer_radius
+            path.addEllipse(QPointF(self._shape_cx, self._shape_cy), r, r)
+            return path
+        radius = max(1.0, min(RADIUS, rect.width() / 4.0, rect.height() / 4.0))
+        path = QPainterPath()
+        path.addRoundedRect(rect.adjusted(1, 1, -1, -1), radius, radius)
+        return path
+
+    def _update_mask(self) -> None:
+        if self._shape not in ("ring_sector", "center"):
+            self.clearMask()
+            return
+        if self.width() < 2 or self.height() < 2:
+            return
+        polygon = self._shape_path().toFillPolygon()
+        self.setMask(QRegion(QPolygon([QPoint(round(p.x()), round(p.y())) for p in polygon])))
+
+    def _content_rects(self) -> tuple[QRect, QRect]:
+        """返回图标区与文字区；圆环内容沿扇形半径方向放置。"""
+        rect = self.rect()
+        if self._shape == "center" and self._outer_radius > 0:
+            r = self._outer_radius
+            icon_side = max(8, int(r * 1.05))
+            icon = QRect(
+                int(self._shape_cx - icon_side / 2),
+                int(self._shape_cy - r * 0.58),
+                icon_side, icon_side,
+            )
+            label_w = max(20, int(r * 1.65))
+            label = QRect(
+                int(self._shape_cx - label_w / 2),
+                int(self._shape_cy + r * 0.36),
+                label_w, min(LABEL_HEIGHT_PX, max(12, int(r * 0.28))),
+            )
+            return icon, label
+        if self._shape == "ring_sector" and self._outer_radius > self._inner_radius:
+            thickness = self._outer_radius - self._inner_radius
+            mid_r = self._inner_radius + thickness * 0.52
+            angular_width = max(12.0, self._span * mid_r)
+            side = max(12, int(min(thickness * 0.48, angular_width * 0.48, self._px * 1.25)))
+            ix = self._shape_cx + mid_r * math.cos(self._angle)
+            iy = self._shape_cy + mid_r * math.sin(self._angle)
+            icon = QRect(int(ix - side / 2), int(iy - side / 2), side, side)
+            label_r = self._inner_radius + thickness * 0.70
+            lx = self._shape_cx + label_r * math.cos(self._angle)
+            ly = self._shape_cy + label_r * math.sin(self._angle)
+            label_w = max(20, int(self._span * label_r * 0.50))
+            label_h = min(LABEL_HEIGHT_PX, max(12, int(thickness * 0.24)))
+            label = QRect(int(lx - label_w / 2), int(ly - label_h / 2), label_w, label_h)
+            label = label.intersected(rect)
+            return icon, label
+        pad = max(1, min(ICON_PADDING_PX, min(rect.width(), rect.height()) // 8))
+        label_h = min(LABEL_HEIGHT_PX, max(10, rect.height() // 3))
+        icon = QRect(pad, pad, max(0, rect.width() - 2 * pad),
+                     max(0, rect.height() - label_h - 2 * pad))
+        label = QRect(pad, rect.height() - label_h - pad,
+                      max(0, rect.width() - 2 * pad), label_h)
+        return icon, label
+
     def paintEvent(self, ev) -> None:  # noqa: N802
-        """按**实际窗口矩形**绘制，支持整组布局超屏时等比缩小后的 placement。"""
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         rect = self.rect()
@@ -212,21 +362,34 @@ class IconWindow(QWidget):
             painter.end()
             return
 
-        radius = max(1.0, min(RADIUS, rect.width() / 4.0, rect.height() / 4.0))
-        path = QPainterPath()
-        path.addRoundedRect(rect.adjusted(1, 1, -1, -1), radius, radius)
-        painter.fillPath(path, BACKGROUND_COLOR)
-        painter.setPen(BORDER_COLOR)
+        path = self._shape_path()
+        alpha = 0 if self._background_style == "transparent" else int(255 * self._background_opacity / 100)
+        if alpha > 0:
+            base = QColor(self._background_color)
+            base.setAlpha(alpha)
+            if self._background_style == "glass":
+                gradient = QLinearGradient(0, 0, 0, max(1, rect.height()))
+                top = QColor(base)
+                top.setAlpha(min(255, alpha + 18))
+                bottom = QColor(base)
+                bottom.setAlpha(max(0, int(alpha * 0.72)))
+                gradient.setColorAt(0.0, top)
+                gradient.setColorAt(1.0, bottom)
+                painter.fillPath(path, gradient)
+            else:
+                painter.fillPath(path, base)
+        border = QColor(255, 255, 255, 150) if self._background_style == "glass" else QColor(self._background_color)
+        if self._background_style != "glass":
+            border.setAlpha(180)
+        painter.setPen(border)
         painter.drawPath(path)
 
-        # 可用区随实际尺寸收缩；文字区与内边距保留，tooltip 仍是完整分类名
-        pad = max(1, min(ICON_PADDING_PX, min(rect.width(), rect.height()) // 8))
-        label_h = min(LABEL_HEIGHT_PX, max(10, rect.height() // 3))
-        icon_area = QRect(
-            pad, pad,
-            max(0, rect.width() - 2 * pad),
-            max(0, rect.height() - label_h - 2 * pad),
-        )
+        icon_area, label_rect = self._content_rects()
+        bg = self._background_color
+        luminance = (0.299 * bg.red() + 0.587 * bg.green() + 0.114 * bg.blue()) / 255.0
+        text_color = QColor(32, 38, 48) if luminance > 0.62 else QColor(245, 247, 250)
+        painter.save()
+        painter.setClipPath(path)
         if not self._pixmap.isNull() and icon_area.width() > 0 and icon_area.height() > 0:
             target = self._pixmap.scaled(
                 icon_area.width(), icon_area.height(),
@@ -237,19 +400,16 @@ class IconWindow(QWidget):
             iy = icon_area.y() + (icon_area.height() - target.height()) // 2
             painter.drawPixmap(ix, iy, target)
         elif icon_area.width() > 0 and icon_area.height() > 0:
-            painter.setPen(QColor(160, 164, 170))
+            painter.setPen(text_color)
             painter.drawText(icon_area, Qt.AlignmentFlag.AlignCenter, "?")
 
-        label_rect = QRect(
-            pad, rect.height() - label_h - pad,
-            max(0, rect.width() - 2 * pad), label_h,
-        )
         metrics = QFontMetrics(painter.font())
         text = metrics.elidedText(self.label, Qt.TextElideMode.ElideRight, label_rect.width())
-        painter.setPen(TEXT_COLOR)
+        painter.setPen(text_color)
         painter.drawText(
             label_rect,
             Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
             text,
         )
+        painter.restore()
         painter.end()

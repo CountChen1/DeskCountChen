@@ -17,6 +17,7 @@ from PySide6.QtCore import QObject, Qt  # noqa: E402
 from PySide6.QtGui import QPixmap  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
+from app.desktop_icons import MODE_ROW  # noqa: E402
 from app.desktop_icons.config import DesktopIconsConfig, IconSlot  # noqa: E402
 from app.desktop_icons.overlay import DesktopIconOverlay  # noqa: E402
 
@@ -90,6 +91,39 @@ class OverlayGuardsTests(unittest.TestCase):
         self.assertNotIn("Failed to disconnect", stderr.getvalue())
         self.assertFalse(overlay._app_signals_connected)
         self.assertEqual(overlay._connected_screens, set())
+
+    def test_group_layout_drag_is_enabled_unless_locked(self) -> None:
+        cats = [Cat("cat_a", "分类A"), Cat("cat_b", "分类B")]
+        slots = [
+            IconSlot(index=0, cat_id="cat_a", x=48, y=48, has_pos=True),
+            IconSlot(index=1, cat_id="cat_b", x=148, y=48, has_pos=True),
+        ]
+        overlay = self._overlay(slots, cats)
+        overlay.config.mode = MODE_ROW
+        overlay.apply_layout()
+        self.assertTrue(overlay.windows["cat_a"]._draggable)
+        overlay.set_layout_locked(True)
+        self.assertFalse(overlay.windows["cat_a"]._draggable)
+        overlay.set_layout_locked(False)
+        self.assertTrue(overlay.windows["cat_a"]._draggable)
+
+    def test_drag_in_row_mode_persists_offset_and_replays(self) -> None:
+        cats = [Cat("cat_a", "分类A"), Cat("cat_b", "分类B")]
+        slots = [
+            IconSlot(index=0, cat_id="cat_a", x=48, y=48, has_pos=True),
+            IconSlot(index=1, cat_id="cat_b", x=148, y=48, has_pos=True),
+        ]
+        overlay = self._overlay(slots, cats)
+        overlay.config.mode = MODE_ROW
+        overlay.apply_layout()
+        base = overlay._base_placements["cat_a"]
+        overlay._on_drag_finished("cat_a", base.x + 30, base.y + 12)
+        self.assertTrue(slots[0].has_offset)
+        self.assertEqual((slots[0].offset_x, slots[0].offset_y), (30, 12))
+        self.assertEqual(
+            (overlay._placements["cat_a"].x, overlay._placements["cat_a"].y),
+            (base.x + 30, base.y + 12),
+        )
 
     def test_hide_icon_rejects_last_visible(self) -> None:
         cats = [Cat("cat_a", "分类A"), Cat("cat_b", "分类B")]

@@ -9,6 +9,7 @@ anchor_screen、首启默认坐标不叠原点、整组首次切 free 补齐坐�
 from __future__ import annotations
 
 import json
+import math
 import sys
 import tempfile
 import unittest
@@ -124,6 +125,28 @@ class ModeTests(unittest.TestCase):
         placed = compute(cfg, CATS, [PRIMARY])
         self.assertEqual(len(placed), 3)
         self.assertEqual(len({(p.x, p.y) for p in placed}), 3)
+        self.assertTrue(all(p.shape == "ring_sector" for p in placed))
+        self.assertTrue(all(p.outer_radius > p.inner_radius > 0 for p in placed))
+        self.assertTrue(all(0 < p.span < 2 * math.pi for p in placed))
+
+    def test_group_layout_offsets_apply_only_when_unlocked(self) -> None:
+        for mode in (MODE_ROW, MODE_COLUMN, MODE_RING):
+            cfg = _config(mode, slots=[_slot(i, cat.id) for i, cat in enumerate(CATS)])
+            base = {p.cat_id: (p.x, p.y) for p in compute(cfg, CATS, [PRIMARY])}
+            cfg.slots[0].offset_x = 37
+            cfg.slots[0].offset_y = -19
+            cfg.slots[0].has_offset = True
+            moved_list = compute(cfg, CATS, [PRIMARY])
+            moved = {p.cat_id: (p.x, p.y) for p in moved_list}
+            expected = clamp_point(
+                base["cat_a"][0] + 37, base["cat_a"][1] - 19,
+                moved_list[0].w, moved_list[0].h, PRIMARY.geometry(),
+            )
+            self.assertEqual(moved["cat_a"], expected)
+            self.assertEqual(moved["cat_b"], base["cat_b"])
+            cfg.layout_locked = True
+            locked = {p.cat_id: (p.x, p.y) for p in compute(cfg, CATS, [PRIMARY])}
+            self.assertEqual(locked, base)
 
 
 class RingCenterTests(unittest.TestCase):
@@ -137,6 +160,8 @@ class RingCenterTests(unittest.TestCase):
         ring = [p for p in placed if not p.is_center]
         self.assertEqual(len(centers), 1)
         self.assertEqual(centers[0].cat_id, "cat_b")
+        self.assertEqual(centers[0].shape, "center")
+        self.assertGreater(centers[0].outer_radius, 0)
         self.assertNotIn("cat_b", {p.cat_id for p in ring})
         self.assertEqual({p.cat_id for p in ring}, {"cat_a", "cat_c"})
         self.assertLess(abs(centers[0].x + centers[0].w / 2 - 960), centers[0].w)
@@ -380,7 +405,7 @@ class ConfigPersistenceTests(unittest.TestCase):
             broken = "{not json"
             path.write_text(broken, encoding="utf-8")
             cfg = DesktopIconsConfig.load(path)
-            self.assertEqual(cfg.mode, MODE_FREE)
+            self.assertEqual(cfg.mode, MODE_ROW)
             self.assertEqual(cfg.slots, [])
             self.assertFalse(cfg.load_ok, "损坏文件必须标记禁止自动写回")
             self.assertEqual(path.read_text(encoding="utf-8"), broken)
@@ -432,12 +457,47 @@ class ConfigPersistenceTests(unittest.TestCase):
                 "损坏项",
             ],
         })
-        self.assertEqual(cfg.mode, MODE_FREE)
+        self.assertEqual(cfg.mode, MODE_ROW)
         self.assertEqual(cfg.icon_px, 128)
         self.assertFalse(cfg.ring_center.enabled)
         self.assertEqual([s.index for s in cfg.slots], [0, 1])
         self.assertTrue(cfg.slots[0].hidden)
         self.assertEqual((cfg.slots[0].x, cfg.slots[0].y), (-50, 80))
+
+    def test_new_fields_roundtrip_and_legacy_defaults(self) -> None:
+        legacy = DesktopIconsConfig.from_dict({
+            "version": 1, "mode": "row", "ring_center": {"enabled": False, "cat_id": None},
+            "anchor_screen": "", "icon_px": 64,
+            "slots": [{"index": 0, "cat_id": "cat_a", "x": 10, "y": 20}],
+        })
+        self.assertFalse(legacy.layout_locked)
+        self.assertEqual(legacy.background_style, "glass")
+        self.assertEqual(legacy.background_color, "#202630")
+        self.assertEqual(legacy.background_opacity, 55)
+        self.assertFalse(legacy.slots[0].has_offset)
+
+        legacy.layout_locked = True
+        legacy.background_style = "transparent"
+        legacy.background_opacity = 0
+        legacy.slots[0].offset_x = 42
+        legacy.slots[0].offset_y = -7
+        legacy.slots[0].has_offset = True
+        restored = DesktopIconsConfig.from_dict(legacy.to_dict())
+        self.assertTrue(restored.layout_locked)
+        self.assertEqual(restored.background_style, "transparent")
+        self.assertEqual(restored.background_opacity, 0)
+        self.assertEqual((restored.slots[0].offset_x, restored.slots[0].offset_y), (42, -7))
+        self.assertTrue(restored.slots[0].has_offset)
+
+    def test_set_layout_locked_clears_offsets(self) -> None:
+        cfg = _config(MODE_ROW, slots=[_slot(0, "cat_a")])
+        cfg.slots[0].offset_x = 10
+        cfg.slots[0].offset_y = 20
+        cfg.slots[0].has_offset = True
+        cfg.set_layout_locked(True)
+        self.assertTrue(cfg.layout_locked)
+        self.assertFalse(cfg.slots[0].has_offset)
+        self.assertEqual((cfg.slots[0].offset_x, cfg.slots[0].offset_y), (0, 0))
 
 
 if __name__ == "__main__":

@@ -3,8 +3,8 @@
 设计约束：
 - 复用 :func:`app.config.atomic_write_json`，损坏文件回退默认且**不覆盖原文件**；
 - ``slots`` 是稳定槽位列表，顺序即槽位 ID，删除 / 隐藏只置空不压缩；
-- 自由坐标 ``(0, 0)`` 代表"尚未分配"，首次分配按网格避让已有槽位，
-  避免配置缺失时所有图标叠在原点（主理人补充要求）；
+- ``has_pos`` 区分“未分配”与合法 ``(0, 0)``；首次分配按网格避让已有槽位；
+- 整组布局用 ``offset_x/offset_y`` 保存单图标拖动偏移，``layout_locked`` 控制是否允许拖动；
 - 已有有效 x/y 一律原样保留，只在布局入口 clamp 到虚拟桌面。
 """
 
@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from app.config import atomic_write_json, clamp_int, normalize_bool
-from app.desktop_icons import MODE_FREE, MODES
+from app.desktop_icons import MODE_FREE, MODE_ROW, MODES
 from app.desktop_icons.layout import (
     DEFAULT_AVAILABLE_RECT,
     icon_size,
@@ -29,6 +29,22 @@ logger = logging.getLogger(__name__)
 
 CONFIG_VERSION = 1
 DEFAULT_ICON_PX = 64
+DEFAULT_BACKGROUND_COLOR = "#202630"
+DEFAULT_BACKGROUND_OPACITY = 55
+BACKGROUND_STYLES = ("transparent", "glass")
+
+
+def _normalize_color(value: Any) -> str:
+    if isinstance(value, str):
+        text = value.strip()
+        if len(text) == 7 and text.startswith("#"):
+            try:
+                int(text[1:], 16)
+                return text.upper()
+            except ValueError:
+                pass
+    return DEFAULT_BACKGROUND_COLOR
+
 
 # 本 schema 必须出现的顶层字段（旧版 / 未来版本文件一律只读回退，不静默改写）
 _REQUIRED_KEYS = ("version", "mode", "ring_center", "anchor_screen", "icon_px", "slots")
@@ -90,6 +106,31 @@ def _has_structural_problems(d: Any) -> bool:
                     return True
         if "hidden" in item and not isinstance(item["hidden"], (bool, int, float, str)):
             return True
+        for key in ("offset_x", "offset_y"):
+            if key in item:
+                value = item[key]
+                if not isinstance(value, (int, float, str)):
+                    return True
+                try:
+                    int(value)
+                except (TypeError, ValueError):
+                    return True
+        if "has_offset" in item and not isinstance(item["has_offset"], (bool, int, float, str)):
+            return True
+    for key in ("layout_locked",):
+        if key in d and not isinstance(d[key], (bool, int, float, str)):
+            return True
+    for key in ("background_style", "background_color"):
+        if key in d and not isinstance(d[key], str):
+            return True
+    if "background_opacity" in d:
+        value = d["background_opacity"]
+        if not isinstance(value, (int, float, str)):
+            return True
+        try:
+            int(value)
+        except (TypeError, ValueError):
+            return True
     return False
 
 
@@ -123,6 +164,10 @@ class IconSlot:
     # (0,0) 是合法桌面坐标，不能当哨兵；显式标记是否已有自由坐标。
     # 旧配置没有该字段时按 x/y 是否非 (0,0) 推断，保持向后兼容。
     has_pos: bool = False
+    # 整组布局下的单图标拖动偏移。布局锁定或切换布局时忽略/清除。
+    offset_x: int = 0
+    offset_y: int = 0
+    has_offset: bool = False
 
     def to_dict(self) -> dict:
         return {
@@ -132,6 +177,9 @@ class IconSlot:
             "x": int(self.x),
             "y": int(self.y),
             "has_pos": bool(self.has_pos),
+            "offset_x": int(self.offset_x),
+            "offset_y": int(self.offset_y),
+            "has_offset": bool(self.has_offset),
         }
 
     @classmethod
@@ -146,12 +194,22 @@ class IconSlot:
             has_pos = x != 0 or y != 0  # 旧配置推断
         else:
             has_pos = normalize_bool(raw_has_pos, False)
+        offset_x = clamp_int(d.get("offset_x"), -100_000, 100_000, 0)
+        offset_y = clamp_int(d.get("offset_y"), -100_000, 100_000, 0)
+        raw_has_offset = d.get("has_offset")
+        if raw_has_offset is None:
+            has_offset = offset_x != 0 or offset_y != 0
+        else:
+            has_offset = normalize_bool(raw_has_offset, False)
         return cls(
             index=clamp_int(d.get("index"), 0, 1_000_000, 0),
             cat_id=cat_id,
             hidden=normalize_bool(d.get("hidden"), False),
             x=x, y=y,
             has_pos=has_pos,
+            offset_x=offset_x,
+            offset_y=offset_y,
+            has_offset=has_offset,
         )
 
     def has_free_coord(self) -> bool:
@@ -164,7 +222,11 @@ class DesktopIconsConfig:
     """图标层配置根对象。"""
 
     version: int = CONFIG_VERSION
-    mode: str = MODE_FREE
+    mode: str = MODE_ROW
+    layout_locked: bool = False
+    background_style: str = "glass"
+    background_color: str = DEFAULT_BACKGROUND_COLOR
+    background_opacity: int = DEFAULT_BACKGROUND_OPACITY
     ring_center: RingCenterConfig = field(default_factory=RingCenterConfig)
     anchor_screen: str = ""
     icon_px: int = DEFAULT_ICON_PX
@@ -180,6 +242,10 @@ class DesktopIconsConfig:
         return {
             "version": int(self.version),
             "mode": self.mode,
+            "layout_locked": bool(self.layout_locked),
+            "background_style": self.background_style,
+            "background_color": self.background_color,
+            "background_opacity": int(self.background_opacity),
             "ring_center": self.ring_center.to_dict(),
             "anchor_screen": self.anchor_screen,
             "icon_px": int(self.icon_px),
@@ -189,9 +255,9 @@ class DesktopIconsConfig:
     @classmethod
     def from_dict(cls, d: Any, config_path: Path | None = None) -> "DesktopIconsConfig":
         d = d if isinstance(d, dict) else {}
-        mode = str(d.get("mode") or MODE_FREE).strip().casefold()
+        mode = str(d.get("mode") or MODE_ROW).strip().casefold()
         if mode not in MODES:
-            mode = MODE_FREE
+            mode = MODE_ROW
         raw_slots = d.get("slots")
         slots: list[IconSlot] = []
         if isinstance(raw_slots, list):
@@ -211,9 +277,23 @@ class DesktopIconsConfig:
                 slots.append(slot)
         slots.sort(key=lambda s: s.index)
         anchor = d.get("anchor_screen")
+        background_style = str(d.get("background_style") or "glass").strip().casefold()
+        if background_style not in BACKGROUND_STYLES:
+            background_style = "glass"
+        background_opacity = clamp_int(
+            d.get("background_opacity"), 0, 100, DEFAULT_BACKGROUND_OPACITY
+        )
+        if background_style == "transparent":
+            background_opacity = 0
+        elif background_opacity <= 0:
+            background_opacity = DEFAULT_BACKGROUND_OPACITY
         return cls(
             version=clamp_int(d.get("version"), 1, 1, CONFIG_VERSION),
             mode=mode,
+            layout_locked=normalize_bool(d.get("layout_locked"), False),
+            background_style=background_style,
+            background_color=_normalize_color(d.get("background_color")),
+            background_opacity=background_opacity,
             ring_center=RingCenterConfig.from_dict(d.get("ring_center")),
             anchor_screen=str(anchor).strip() if isinstance(anchor, str) else "",
             icon_px=clamp_int(d.get("icon_px"), 48, 128, DEFAULT_ICON_PX),
@@ -309,6 +389,33 @@ class DesktopIconsConfig:
         else:
             self.ring_center.enabled = True
             self.ring_center.cat_id = str(cat_id)
+
+    def set_layout_locked(self, locked: bool) -> None:
+        """锁定布局；锁定时清除单图标拖动偏移，恢复纯自动陈列。"""
+        self.layout_locked = bool(locked)
+        if self.layout_locked:
+            self.clear_offsets()
+
+    def clear_offsets(self) -> None:
+        for slot in self.slots:
+            slot.offset_x = 0
+            slot.offset_y = 0
+            slot.has_offset = False
+
+    def set_background(self, style: str | None = None, color: str | None = None,
+                       opacity: int | None = None) -> None:
+        if style is not None:
+            normalized = str(style).strip().casefold()
+            if normalized in BACKGROUND_STYLES:
+                self.background_style = normalized
+        if color is not None:
+            self.background_color = _normalize_color(color)
+        if opacity is not None:
+            self.background_opacity = clamp_int(opacity, 0, 100, DEFAULT_BACKGROUND_OPACITY)
+        if self.background_style == "transparent":
+            self.background_opacity = 0
+        elif self.background_style == "glass" and self.background_opacity <= 0:
+            self.background_opacity = DEFAULT_BACKGROUND_OPACITY
 
     def sync_categories(self, categories: Iterable[Any], available_rect: Any = None) -> None:
         """分类增删改 / 重命名后的槽位同步。

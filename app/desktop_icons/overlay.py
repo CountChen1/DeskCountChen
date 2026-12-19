@@ -48,6 +48,7 @@ class DesktopIconOverlay(QObject):
         self.icon_cache = icon_cache
         self.windows: dict[str, IconWindow] = {}
         self._placements: dict[str, PlacedIcon] = {}
+        self._base_placements: dict[str, PlacedIcon] = {}
         self._categories: list = []
         self._host: int | None = None
         self._defview: int | None = None
@@ -148,6 +149,7 @@ class DesktopIconOverlay(QObject):
                 pass
         self.windows.clear()
         self._placements.clear()
+        self._base_placements.clear()
         self._menu = None
         self._do_save()
         logger.info("桌面图标层已停止")
@@ -253,7 +255,9 @@ class DesktopIconOverlay(QObject):
         if self._stopped:
             return
         try:
+            base = LayoutEngine.compute_base(self.config, self._categories, self._screens())
             placements = LayoutEngine.compute(self.config, self._categories, self._screens())
+            self._base_placements = {p.cat_id: p for p in base}
             self._placements = {p.cat_id: p for p in placements}
             needed = set(self._placements)
             for cat_id, window in list(self.windows.items()):
@@ -301,7 +305,21 @@ class DesktopIconOverlay(QObject):
             # 分类重命名 / 换图标后复用同一窗口，只刷新内容，不移动槽位
             window.refresh_category(cat, self.icon_cache, self.config.icon_px)
 
-        window.set_draggable(self.config.mode == MODE_FREE)
+        window.set_draggable(not bool(self.config.layout_locked))
+        window.set_background(
+            self.config.background_style,
+            self.config.background_color,
+            self.config.background_opacity,
+        )
+        window.configure_shape(
+            placement.shape,
+            angle=placement.angle,
+            span=placement.span,
+            inner_radius=placement.inner_radius,
+            outer_radius=placement.outer_radius,
+            shape_cx=placement.shape_cx,
+            shape_cy=placement.shape_cy,
+        )
         window.set_placement(placement.x, placement.y, placement.w, placement.h)
         if not window.isVisible():
             window.show()
@@ -383,16 +401,28 @@ class DesktopIconOverlay(QObject):
         self.apply_layout()
 
     def set_mode(self, mode: str) -> None:
-        """切换整组布局；首次切到 free 时补齐无有效坐标的槽位。"""
+        """切换整组布局；切换后清除单图标偏移，重新按布局陈列。"""
         mode = str(mode or MODE_FREE).strip().casefold()
         if mode not in MODES:
             return
         if mode == MODE_FREE:
             self.config.ensure_free_coords(self._available_rect())
         self.config.mode = mode
+        self.config.clear_offsets()
         self._schedule_save()
         self.apply_layout()
         self.mode_changed.emit(mode)
+
+    def set_layout_locked(self, locked: bool) -> None:
+        self.config.set_layout_locked(bool(locked))
+        self._schedule_save()
+        self.apply_layout()
+
+    def set_background(self, style: str | None = None, color: str | None = None,
+                       opacity: int | None = None) -> None:
+        self.config.set_background(style, color, opacity)
+        self._schedule_save()
+        self.apply_layout()
 
     def set_ring_center(self, cat_id: str | None) -> None:
         """设置圆环中心分类（None = 不放）。"""
@@ -416,8 +446,8 @@ class DesktopIconOverlay(QObject):
         self.icon_clicked.emit(cat_id)
 
     def _on_drag_finished(self, cat_id: str, x: int, y: int) -> None:
-        """自由布局落点写回槽位并落盘（整组布局不产生换序）。"""
-        if self._stopped or self.config.mode != MODE_FREE:
+        """拖动落点写回：旧版 free 存绝对坐标，整组布局存相对基准位置的偏移。"""
+        if self._stopped or bool(self.config.layout_locked):
             return
         slot = self.config.slot_for(cat_id)
         if slot is None:
@@ -425,8 +455,15 @@ class DesktopIconOverlay(QObject):
         window = self.windows.get(cat_id)
         w, h = (window.width(), window.height()) if window is not None else icon_size(self.config.icon_px)
         gx, gy = clamp_point(int(x), int(y), w, h, self._virtual_rect())
-        slot.x, slot.y = gx, gy
-        slot.has_pos = True
+        if self.config.mode == MODE_FREE:
+            slot.x, slot.y = gx, gy
+            slot.has_pos = True
+        else:
+            base = self._base_placements.get(cat_id)
+            if base is None:
+                return
+            slot.offset_x, slot.offset_y = gx - base.x, gy - base.y
+            slot.has_offset = True
         self._schedule_save()
         self.apply_layout()
 
@@ -446,6 +483,13 @@ class DesktopIconOverlay(QObject):
     def _dispatch_menu(self, action: str, value) -> None:
         if action == ContextMenuBuilder.ACTION_SET_MODE:
             self.set_mode(str(value))
+        elif action == ContextMenuBuilder.ACTION_SET_LOCKED:
+            self.set_layout_locked(bool(value))
+        elif action == ContextMenuBuilder.ACTION_SET_BACKGROUND:
+            if isinstance(value, dict):
+                self.set_background(
+                    value.get("style"), value.get("color"), value.get("opacity")
+                )
         elif action == ContextMenuBuilder.ACTION_RING_CENTER:
             self.set_ring_center(value)
         elif action == ContextMenuBuilder.ACTION_HIDE:

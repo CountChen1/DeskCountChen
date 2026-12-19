@@ -10,7 +10,7 @@
 - ``slots`` 是**稳定槽位全集**，空位（``cat_id is None``）与隐藏位（``hidden=True``）
   都参与横条 / 竖条 / 圆环的站位与角度分配，只是不绘制；
 - 隐藏 / 删除只改该槽位的 ``cat_id`` / ``hidden``，绝不压缩其他槽位的 index 与坐标；
-- 自由坐标 ``(0, 0)`` 视为"尚未设置"的哨兵，首次分配时按网格避让生成，不叠加原点。
+- ``has_pos`` 区分“未设置”与合法 ``(0, 0)``；整组布局的拖动保存在单图标偏移中。
 """
 
 from __future__ import annotations
@@ -46,6 +46,14 @@ class PlacedIcon:
     w: int
     h: int
     is_center: bool = False
+    # 外观几何：row/column/free 为 rounded；ring 为环形扇形；center 为圆形。
+    shape: str = "rounded"
+    angle: float = 0.0
+    span: float = 0.0
+    inner_radius: float = 0.0
+    outer_radius: float = 0.0
+    shape_cx: float = 0.0
+    shape_cy: float = 0.0
 
 
 def icon_size(icon_px: int) -> tuple[int, int]:
@@ -448,6 +456,27 @@ def compute_column(
     return result
 
 
+def _sector_points(
+    cx: float,
+    cy: float,
+    inner: float,
+    outer: float,
+    angle: float,
+    span: float,
+    steps: int = 18,
+) -> list[tuple[float, float]]:
+    """环形扇形多边形采样点（外弧正向、内弧反向）。"""
+    start, end = angle - span / 2.0, angle + span / 2.0
+    points: list[tuple[float, float]] = []
+    for i in range(steps + 1):
+        a = start + (end - start) * i / steps
+        points.append((cx + outer * math.cos(a), cy + outer * math.sin(a)))
+    for i in range(steps, -1, -1):
+        a = start + (end - start) * i / steps
+        points.append((cx + inner * math.cos(a), cy + inner * math.sin(a)))
+    return points
+
+
 def compute_ring(
     slots: Sequence[Any],
     categories: Iterable[Any],
@@ -457,11 +486,10 @@ def compute_ring(
     radius: int | None = None,
     center: Any | None = None,
 ) -> list[PlacedIcon]:
-    """圆环：全槽位（含空位）均分角度；中心分类从圆环排除并在圆心单独绘制。
+    """游戏径向菜单式圆环：每个图标是带圆角的环形扇形，中心可选圆形图标。
 
-    Args:
-        radius: 显式半径（像素）；None 时按可用区短边自动计算。
-        center: ``RingCenterConfig`` 风格对象（``enabled`` / ``cat_id``）或分类 id 字符串。
+    窗口矩形是该扇形的紧包围盒；透明边角由 ``IconWindow`` 的 mask 穿透。
+    ``radius`` 参数保留兼容：显式给出时作为外半径，否则按可用区短边计算。
     """
     ax, ay, aw, ah = as_rect(avail)
     cx, cy = ax + aw // 2, ay + ah // 2
@@ -479,50 +507,75 @@ def compute_ring(
         center_cat = str(raw) if raw else None
     if center_enabled and center_cat and center_cat not in ids:
         center_cat = None
-    # 中心分类同样受 hidden 约束：隐藏后圆心不得继续绘制（也不回环）
     if center_cat:
         center_slot = next(
             (s for s in ordered if getattr(s, "cat_id", None) == center_cat), None
         )
         if center_slot is None or bool(getattr(center_slot, "hidden", False)):
             center_cat = None
+    center_enabled = bool(center_enabled and center_cat)
 
-    r = radius
-    if r is None:
-        r = min(aw, ah) // 2 - DEFAULT_GAP_PX - max(w, h) // 2
-    r = max(0, int(r))
+    if radius is None:
+        outer = max(24.0, min(aw, ah) / 2.0 - 24.0)
+    else:
+        outer = max(24.0, float(radius))
+    # 不让扇形超出基准屏可用区。
+    outer = min(outer, max(24.0, min(aw, ah) / 2.0 - 8.0))
+    inner = max(20.0, outer * 0.26)
+    center_radius = min(96.0, max(52.0, outer * 0.17)) if center_enabled else 0.0
+    if center_enabled:
+        inner = max(inner, center_radius + 14.0)
+    if inner >= outer - 12.0:
+        inner = max(12.0, outer * 0.45)
 
     result: list[PlacedIcon] = []
-    for k, slot in enumerate(ordered):
-        cat_id = getattr(slot, "cat_id", None)
-        if not cat_id or cat_id not in ids or bool(getattr(slot, "hidden", False)):
-            continue  # 空位/隐藏位保留角度 k，只是不绘制
-        if center_enabled and center_cat and cat_id == center_cat:
-            continue
-        angle = -math.pi / 2 + 2 * math.pi * k / n
-        x = int(round(cx + r * math.cos(angle) - w / 2))
-        y = int(round(cy + r * math.sin(angle) - h / 2))
-        x, y = clamp_point(x, y, w, h, (ax, ay, aw, ah))
-        result.append(PlacedIcon(
-            cat_id=str(cat_id),
-            slot_index=int(getattr(slot, "index", 0) or 0),
-            x=x, y=y, w=w, h=h,
-        ))
+    if n:
+        span = 2.0 * math.pi * 0.92 / n
+        for k, slot in enumerate(ordered):
+            cat_id = getattr(slot, "cat_id", None)
+            if not cat_id or cat_id not in ids or bool(getattr(slot, "hidden", False)):
+                continue
+            if center_enabled and cat_id == center_cat:
+                continue
+            angle = -math.pi / 2 + 2.0 * math.pi * k / n
+            points = _sector_points(cx, cy, inner, outer, angle, span)
+            min_x = min(p[0] for p in points)
+            max_x = max(p[0] for p in points)
+            min_y = min(p[1] for p in points)
+            max_y = max(p[1] for p in points)
+            pad = 2
+            x = int(math.floor(min_x)) - pad
+            y = int(math.floor(min_y)) - pad
+            rw = int(math.ceil(max_x - min_x)) + pad * 2
+            rh = int(math.ceil(max_y - min_y)) + pad * 2
+            result.append(PlacedIcon(
+                cat_id=str(cat_id),
+                slot_index=int(getattr(slot, "index", 0) or 0),
+                x=x, y=y, w=max(1, rw), h=max(1, rh),
+                shape="ring_sector", angle=angle, span=span,
+                inner_radius=inner, outer_radius=outer,
+                shape_cx=cx - x, shape_cy=cy - y,
+            ))
 
     if center_enabled and center_cat:
-        x, y = clamp_point(cx - w // 2, cy - h // 2, w, h, (ax, ay, aw, ah))
+        pad = 2
+        x = int(math.floor(cx - center_radius)) - pad
+        y = int(math.floor(cy - center_radius)) - pad
+        size = int(math.ceil(center_radius * 2.0)) + pad * 2
         result.append(PlacedIcon(
-            cat_id=center_cat, slot_index=-1,
-            x=x, y=y, w=w, h=h, is_center=True,
+            cat_id=str(center_cat), slot_index=-1,
+            x=x, y=y, w=size, h=size, is_center=True,
+            shape="center", outer_radius=center_radius,
+            shape_cx=center_radius + pad, shape_cy=center_radius + pad,
         ))
     return result
 
 
-def compute(config: Any, categories: Sequence[Any], screens: Sequence[Any]) -> list[PlacedIcon]:
-    """按配置模式计算全部可见图标落位（纯函数入口）。"""
+def compute_base(config: Any, categories: Sequence[Any], screens: Sequence[Any]) -> list[PlacedIcon]:
+    """只按布局模式计算基准落位，不应用单图标拖动偏移。"""
     w, h = icon_size(getattr(config, "icon_px", DEFAULT_ICON_PX))
     slots = list(getattr(config, "slots", []) or [])
-    mode = str(getattr(config, "mode", MODE_FREE) or MODE_FREE)
+    mode = str(getattr(config, "mode", MODE_ROW) or MODE_ROW)
     if mode == MODE_FREE:
         return compute_free(slots, categories, w, h, virtual_desktop_rect(screens))
     anchor = resolve_anchor_screen(config, screens)
@@ -534,8 +587,46 @@ def compute(config: Any, categories: Sequence[Any], screens: Sequence[Any]) -> l
     if mode == MODE_RING:
         return compute_ring(slots, categories, w, h, avail,
                             center=getattr(config, "ring_center", None))
-    # 未知模式安全回退自由布局（配置容错）
     return compute_free(slots, categories, w, h, virtual_desktop_rect(screens))
+
+
+def compute(config: Any, categories: Sequence[Any], screens: Sequence[Any]) -> list[PlacedIcon]:
+    """按配置模式 + 单图标偏移计算最终落位（纯函数入口）。"""
+    base = compute_base(config, categories, screens)
+    if str(getattr(config, "mode", MODE_ROW)) == MODE_FREE:
+        return base
+    if bool(getattr(config, "layout_locked", False)):
+        return base
+    slots_by_cat = {
+        str(getattr(slot, "cat_id", "")): slot
+        for slot in getattr(config, "slots", []) or []
+        if getattr(slot, "cat_id", None)
+    }
+    virtual = virtual_desktop_rect(screens)
+    result: list[PlacedIcon] = []
+    for placed in base:
+        slot = slots_by_cat.get(placed.cat_id)
+        if slot is not None and bool(getattr(slot, "has_offset", False)):
+            placed = PlacedIcon(
+                cat_id=placed.cat_id, slot_index=placed.slot_index,
+                x=placed.x + int(getattr(slot, "offset_x", 0) or 0),
+                y=placed.y + int(getattr(slot, "offset_y", 0) or 0),
+                w=placed.w, h=placed.h, is_center=placed.is_center,
+                shape=placed.shape, angle=placed.angle, span=placed.span,
+                inner_radius=placed.inner_radius, outer_radius=placed.outer_radius,
+                shape_cx=placed.shape_cx, shape_cy=placed.shape_cy,
+            )
+        x, y = clamp_point(placed.x, placed.y, placed.w, placed.h, virtual)
+        if (x, y) != (placed.x, placed.y):
+            placed = PlacedIcon(
+                cat_id=placed.cat_id, slot_index=placed.slot_index,
+                x=x, y=y, w=placed.w, h=placed.h, is_center=placed.is_center,
+                shape=placed.shape, angle=placed.angle, span=placed.span,
+                inner_radius=placed.inner_radius, outer_radius=placed.outer_radius,
+                shape_cx=placed.shape_cx, shape_cy=placed.shape_cy,
+            )
+        result.append(placed)
+    return result
 
 
 class LayoutEngine:
@@ -548,6 +639,10 @@ class LayoutEngine:
     @staticmethod
     def compute(config: Any, categories: Sequence[Any], screens: Sequence[Any]) -> list[PlacedIcon]:
         return compute(config, categories, screens)
+
+    @staticmethod
+    def compute_base(config: Any, categories: Sequence[Any], screens: Sequence[Any]) -> list[PlacedIcon]:
+        return compute_base(config, categories, screens)
 
     @staticmethod
     def compute_free(slots: Sequence[Any], categories: Iterable[Any],

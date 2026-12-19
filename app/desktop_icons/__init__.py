@@ -6,15 +6,16 @@
 
 from __future__ import annotations
 
-# 布局模式（与配置 schema / 右键菜单一致）
+# 布局模式。MODE_FREE 仅用于读取旧版“自由拖动布局”配置，不再作为新产品布局展示。
 MODE_FREE = "free"
 MODE_ROW = "row"
 MODE_COLUMN = "column"
 MODE_RING = "ring"
 MODES = (MODE_FREE, MODE_ROW, MODE_COLUMN, MODE_RING)
+LAYOUT_MODES = (MODE_ROW, MODE_COLUMN, MODE_RING)
 
 MODE_LABELS = {
-    MODE_FREE: "自由拖动",
+    MODE_FREE: "旧版自由位置",
     MODE_ROW: "横向长条",
     MODE_COLUMN: "竖向长条",
     MODE_RING: "圆环",
@@ -26,5 +27,6 @@ __all__ = [
     "MODE_COLUMN",
     "MODE_RING",
     "MODES",
+    "LAYOUT_MODES",
     "MODE_LABELS",
 ]

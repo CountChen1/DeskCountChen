@@ -81,10 +81,37 @@ class ContextMenuBuildTests(unittest.TestCase):
         mode_menu = self._submenu(self.menu, "布局")
         self.assertEqual(
             [a.text() for a in mode_menu.actions()],
-            ["自由拖动", "横向长条", "竖向长条", "圆环"],
+            ["横向长条", "竖向长条", "圆环"],
         )
         self._action(mode_menu, "圆环").trigger()
         self.assertEqual(self.dispatched[-1], (ContextMenuBuilder.ACTION_SET_MODE, "ring"))
+
+    def test_lock_layout_action_dispatch_and_state(self) -> None:
+        lock = self._action(self.menu, "锁定布局")
+        self.assertTrue(lock.isCheckable())
+        self.assertFalse(lock.isChecked())
+        lock.trigger()
+        self.assertTrue(lock.isChecked())
+        self.assertEqual(self.dispatched[-1], (ContextMenuBuilder.ACTION_SET_LOCKED, True))
+
+    def test_background_actions_dispatch(self) -> None:
+        background = self._submenu(self.menu, "图标背景")
+        self._action(background, "透明").trigger()
+        self.assertEqual(
+            self.dispatched[-1],
+            (ContextMenuBuilder.ACTION_SET_BACKGROUND, {"style": "transparent", "opacity": 0}),
+        )
+        self._action(background, "玻璃").trigger()
+        self.assertEqual(
+            self.dispatched[-1],
+            (ContextMenuBuilder.ACTION_SET_BACKGROUND, {"style": "glass", "opacity": 55}),
+        )
+        opacity = self._submenu(background, "背景透明度")
+        self._action(opacity, "75%").trigger()
+        self.assertEqual(
+            self.dispatched[-1],
+            (ContextMenuBuilder.ACTION_SET_BACKGROUND, {"style": "glass", "opacity": 75}),
+        )
 
     def test_ring_center_actions_dispatch(self) -> None:
         center_menu = self._submenu(self.menu, "圆环中心")

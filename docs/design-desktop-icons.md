@@ -6,6 +6,14 @@
 > **基线**：v2.0.0（Python + PySide6 / Windows）；**版本号不在本次改动范围**（仍是 `2.0.0`，PRD 的 v2.1.0 仅为建议）
 > **实现约束**：不改 `main.py` 主流程与 `app/controller.py` 既有方法语义；不改 `PanelWindow`/`PanelGrid` 内容与交互；不动分类数据与 `.order.json`；不动 `.launchers` 旧入口；不改源码态数据根行为。
 
+## 增量修订（2026-12-19，优先于下文旧 D6）
+
+- 布局模式仅展示 `row | column | ring`；`free` 只作为旧配置兼容值保留。
+- 新增 `layout_locked`：未锁定时三种布局都允许单图标拖动；锁定时清除偏移并按纯布局重排。
+- `IconSlot` 新增 `offset_x/offset_y/has_offset`，布局计算先求基准落位，再按未锁定状态应用偏移并 clamp 到虚拟桌面。
+- 圆环 `PlacedIcon` 携带扇形几何（角度、跨度、内外半径、窗口内圆心）；`IconWindow` 用圆角多边形绘制扇形并设置 mask，中心分类使用圆形 mask。
+- 新增 `background_style/background_color/background_opacity`；透明样式强制透明度 0，玻璃样式使用半透明渐变填充。
+
 ---
 
 ## 0. 代码现状核实结论（设计前置）

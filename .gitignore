@@ -4,6 +4,8 @@ __pycache__/
 *.log
 build/
 dist/
+build_old_*/
+dist_old_*/
 
 # 构建期生成的构建指纹（每次打包由 tools/build_dist.py 重写，不入库）
 app/build_info.py

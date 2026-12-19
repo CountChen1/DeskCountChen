@@ -8,16 +8,18 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QMenu
+from PySide6.QtGui import QAction, QColor
+from PySide6.QtWidgets import QColorDialog, QMenu
 
-from app.desktop_icons import MODE_LABELS, MODES
+from app.desktop_icons import LAYOUT_MODES, MODE_LABELS, MODE_RING
 
 
 class ContextMenuBuilder:
     """构造右键菜单（全部动作以字符串 action 分发）。"""
 
     ACTION_SET_MODE = "set_mode"
+    ACTION_SET_LOCKED = "set_locked"
+    ACTION_SET_BACKGROUND = "set_background"
     ACTION_RING_CENTER = "ring_center"
     ACTION_HIDE = "hide_icon"
     ACTION_RESTORE = "restore_icon"
@@ -41,6 +43,18 @@ class ContextMenuBuilder:
         return str(value) if value else None
 
     @staticmethod
+    def _choose_color(config: Any, dispatch: Callable[[str, Any], None]) -> None:
+        current = QColor(str(getattr(config, "background_color", "#202630")))
+        if not current.isValid():
+            current = QColor(32, 38, 48)
+        chosen = QColorDialog.getColor(current, None, "选择图标背景颜色")
+        if chosen.isValid():
+            dispatch(
+                ContextMenuBuilder.ACTION_SET_BACKGROUND,
+                {"style": "glass", "color": chosen.name()},
+            )
+
+    @staticmethod
     def build(
         parent,
         cat_id: str,
@@ -57,10 +71,10 @@ class ContextMenuBuilder:
             (c for c in categories if ContextMenuBuilder._cat_id(c) == cat_id), cat_id
         )))
 
-        # 1) 整组布局（单选）
+        # 1) 整组布局（单选）；自由拖动不再是布局，而是由锁定开关控制。
         mode_menu = menu.addMenu("布局")
-        current_mode = str(getattr(config, "mode", MODES[0]))
-        for mode in MODES:
+        current_mode = str(getattr(config, "mode", ""))
+        for mode in LAYOUT_MODES:
             action = QAction(MODE_LABELS.get(mode, mode), mode_menu)
             action.setCheckable(True)
             action.setChecked(mode == current_mode)
@@ -69,8 +83,62 @@ class ContextMenuBuilder:
             )
             mode_menu.addAction(action)
 
-        # 2) 圆环中心（不放 + 全部分类，单选）
+        lock_action = QAction("锁定布局", menu)
+        lock_action.setCheckable(True)
+        lock_action.setChecked(bool(getattr(config, "layout_locked", False)))
+        lock_action.triggered.connect(
+            lambda checked=False: dispatch(ContextMenuBuilder.ACTION_SET_LOCKED, bool(checked))
+        )
+        menu.addAction(lock_action)
+
+        # 2) 图标背景：透明 / 玻璃 / 颜色 / 透明度。
+        background_menu = menu.addMenu("图标背景")
+        current_style = str(getattr(config, "background_style", "glass"))
+        transparent_action = QAction("透明", background_menu)
+        transparent_action.setCheckable(True)
+        transparent_action.setChecked(current_style == "transparent")
+        transparent_action.triggered.connect(
+            lambda _checked=False: dispatch(
+                ContextMenuBuilder.ACTION_SET_BACKGROUND,
+                {"style": "transparent", "opacity": 0},
+            )
+        )
+        background_menu.addAction(transparent_action)
+
+        glass_action = QAction("玻璃", background_menu)
+        glass_action.setCheckable(True)
+        glass_action.setChecked(current_style == "glass")
+        glass_action.triggered.connect(
+            lambda _checked=False: dispatch(
+                ContextMenuBuilder.ACTION_SET_BACKGROUND,
+                {"style": "glass", "opacity": int(getattr(config, "background_opacity", 55)) or 55},
+            )
+        )
+        background_menu.addAction(glass_action)
+
+        color_action = QAction("背景颜色...", background_menu)
+        color_action.triggered.connect(
+            lambda _checked=False: ContextMenuBuilder._choose_color(config, dispatch)
+        )
+        background_menu.addAction(color_action)
+
+        opacity_menu = background_menu.addMenu("背景透明度")
+        current_opacity = int(getattr(config, "background_opacity", 55))
+        for value in (0, 25, 50, 75, 100):
+            action = QAction(f"{value}%", opacity_menu)
+            action.setCheckable(True)
+            action.setChecked(current_opacity == value)
+            action.triggered.connect(
+                lambda _checked=False, v=value: dispatch(
+                    ContextMenuBuilder.ACTION_SET_BACKGROUND,
+                    {"style": "glass" if v else "transparent", "opacity": v},
+                )
+            )
+            opacity_menu.addAction(action)
+
+        # 3) 圆环中心（不放 + 全部分类，单选）
         center_menu = menu.addMenu("圆环中心")
+        center_menu.setEnabled(current_mode == MODE_RING)
         center = getattr(config, "ring_center", None)
         center_enabled = bool(getattr(center, "enabled", False))
         center_cat = getattr(center, "cat_id", None)

@@ -14,6 +14,7 @@
 | 函数 | Win32 来源 | 用途 |
 |---|---|---|
 | :func:`left_button_down` | ``GetAsyncKeyState(VK_LBUTTON)`` | 全局左键是否按下（面板外按下即关闭） |
+| :func:`control_key_down` | ``GetAsyncKeyState(VK_CONTROL)`` | 全局 Ctrl 是否按下（无焦点桌面子窗口旋转修饰键兜底） |
 | :func:`cursor_pos_physical` | ``GetCursorPos`` | 物理像素鼠标位置（取证 / 换算） |
 | :func:`foreground_hwnd` | ``GetForegroundWindow`` | 当前前台窗口 |
 | :func:`is_foreground` | 同上 + ``GetAncestor`` | 面板是否真的在前台 |
@@ -44,7 +45,23 @@ __all__ = [
     "foreground_hwnd",
     "is_foreground",
     "left_button_down",
+    "control_key_down",
 ]
+
+
+def control_key_down() -> bool:
+    """Ctrl 当前是否按下（进程无关的真实键盘状态）。
+
+    桌面图标窗带 ``WS_EX_NOACTIVATE`` 且嵌入 WorkerW，永远不是前台窗口，
+    Qt 的 ``QMouseEvent.modifiers()`` 可能拿不到同步的 Ctrl 状态；用
+    ``GetAsyncKeyState`` 兜底，保证"长按 Ctrl 拖动旋转"在任何焦点状态下可用。
+    """
+    try:
+        state = int(consts._GetAsyncKeyState(consts.VK_CONTROL))
+    except Exception as exc:  # noqa: BLE001 - 本模块约定不抛异常
+        logger.warning("GetAsyncKeyState(VK_CONTROL) 失败: %s", exc)
+        return False
+    return bool(state & 0x8000)
 
 
 def left_button_down() -> bool:

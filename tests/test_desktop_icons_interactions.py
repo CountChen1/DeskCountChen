@@ -363,5 +363,143 @@ class MenuDismissTests(unittest.TestCase):
         self.assertFalse(watcher.poll_once(now=10.0))
 
 
+class SyncRepaintTests(unittest.TestCase):
+    """嵌入 WorkerW 的桌面子窗口：所有交互刷新必须是同步 repaint。
+
+    ``update()`` 在这类窗口上异步重绘会被吞掉，正是"配置已保存但画面不变 /
+    拖动后图标消失"的统一根因。用 Paint 事件计数验证同步性。
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication(sys.argv)
+
+    def test_icon_personal_style_repaints_immediately(self) -> None:
+        from unittest.mock import patch
+
+        window = IconWindow(Cat("cat_a", "分类A"), FakeCache(), 64)
+        window.set_placement(100, 100, *icon_size(64))
+        self.addCleanup(window.close)
+        with patch.object(IconWindow, "repaint") as repaint, \
+                patch.object(IconWindow, "update") as update:
+            window.set_personal(96, 45.0)
+            self.assertEqual(repaint.call_count, 1, "set_personal 必须同步重绘")
+            self.assertEqual(update.call_count, 0, "不能依赖异步 update")
+        self.assertEqual(window._px, 96)
+        self.assertAlmostEqual(window._rotation, 45.0)
+
+    def test_icon_resize_preview_repaints_immediately(self) -> None:
+        from unittest.mock import patch
+
+        window = IconWindow(Cat("cat_a", "分类A"), FakeCache(), 64)
+        window.set_placement(100, 100, *icon_size(64))
+        window.set_draggable(True)
+        self.addCleanup(window.close)
+        w, h = window.width(), window.height()
+        start = QPoint(100 + w - 2, 100 + h - 2)
+        window.mousePressEvent(FakeEv((w - 2, h - 2), start))
+        with patch.object(IconWindow, "repaint") as repaint, \
+                patch.object(IconWindow, "update") as update:
+            window.mouseMoveEvent(FakeEv((w - 2, h - 2), start + QPoint(24, 24)))
+            self.assertGreaterEqual(repaint.call_count, 1, "缩放预览必须同步重绘")
+            self.assertEqual(update.call_count, 0)
+        window.mouseReleaseEvent(FakeEv((w - 2, h - 2), start + QPoint(24, 24)))
+
+    def test_ring_styles_repaint_immediately(self) -> None:
+        from unittest.mock import patch
+
+        cfg = DesktopIconsConfig(mode=MODE_RING)
+        cats = [Cat("cat_a", "A"), Cat("cat_b", "B"), Cat("cat_c", "C")]
+        cfg.slots = [IconSlot(i, c.id) for i, c in enumerate(cats)]
+        window = RingWindow(cats, FakeCache(), 64)
+        window.set_placements(LayoutEngine.compute(cfg, cats, [FakeScreen()]))
+        self.addCleanup(window.close)
+        with patch.object(RingWindow, "repaint") as repaint, \
+                patch.object(RingWindow, "update") as update:
+            window.set_styles({"cat_a": (96, 30.0)})
+            self.assertEqual(repaint.call_count, 1, "set_styles 必须同步重绘")
+            self.assertEqual(update.call_count, 0)
+
+    def test_ctrl_fallback_without_qt_modifiers(self) -> None:
+        from unittest.mock import patch
+
+        window = IconWindow(Cat("cat_a", "分类A"), FakeCache(), 64)
+        window.set_placement(100, 100, *icon_size(64))
+        window.set_draggable(True)
+        self.addCleanup(window.close)
+        angles = []
+        window.rotate_finished.connect(lambda cat, angle: angles.append(angle))
+        center = QPoint(100 + 38, 100 + 49)
+        # Qt modifiers 为空，只有 Win32 GetAsyncKeyState 兜底能识别 Ctrl。
+        with patch("app.desktop_icons.icon_window.control_key_down", return_value=True):
+            window.mousePressEvent(FakeEv((38, 49), center))
+            window.mouseMoveEvent(FakeEv((38, 49), center + QPoint(0, -40)))
+            window.mouseReleaseEvent(FakeEv((38, 49), center + QPoint(0, -40)))
+        self.assertEqual(len(angles), 1)
+        self.assertNotAlmostEqual(angles[0], 0.0, places=1)
+
+
+class RingMaskInteractionTests(unittest.TestCase):
+    """交互期间必须解除 mask，否则拖动中的图标被窗口级 region 裁掉而"消失"。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication(sys.argv)
+        cls.cats = [Cat("cat_a", "A"), Cat("cat_b", "B"), Cat("cat_c", "C")]
+
+    def _window(self):
+        cfg = DesktopIconsConfig(mode=MODE_RING)
+        cfg.slots = [IconSlot(i, c.id) for i, c in enumerate(self.cats)]
+        window = RingWindow(self.cats, FakeCache(), 64)
+        window.set_placements(LayoutEngine.compute(cfg, self.cats, [FakeScreen()]))
+        self.addCleanup(window.close)
+        return window
+
+    def test_mask_disabled_during_interaction_and_restored_on_release(self) -> None:
+        window = self._window()
+        window.set_draggable(True)
+        self.assertFalse(window._mask_disabled)
+        self.assertFalse(window.mask().isEmpty(), "静止时必须有扇形 mask 保证点击穿透")
+        sector = next(p for p in window._placements if p.shape == "ring_sector")
+        rect, _ = window._content_rects(sector)
+        start = window._origin + rect.center()
+        window.mousePressEvent(FakeEv(rect.center(), start))
+        self.assertTrue(window._mask_disabled)
+        self.assertTrue(window.mask().isEmpty(), "交互中必须解除 mask，图标才不会被裁")
+        window.mouseMoveEvent(FakeEv(rect.center(), start + QPoint(40, 40)))
+        self.assertTrue(window._mask_disabled)
+        window.mouseReleaseEvent(FakeEv(rect.center(), start + QPoint(40, 40)))
+        self.assertFalse(window._mask_disabled)
+        self.assertFalse(window.mask().isEmpty(), "释放后恢复扇形间隙穿透")
+
+    def test_cancelled_drag_restores_mask_and_paints(self) -> None:
+        from unittest.mock import patch
+
+        window = self._window()
+        window.set_draggable(True)
+        sector = next(p for p in window._placements if p.shape == "ring_sector")
+        rect, _ = window._content_rects(sector)
+        start = window._origin + rect.center()
+        window.mousePressEvent(FakeEv(rect.center(), start))
+        window.mouseMoveEvent(FakeEv(rect.center(), start + QPoint(400, 400)))
+        # 落点空白 → overlay 不重排，窗口必须自己恢复并同步重绘
+        with patch.object(RingWindow, "repaint") as repaint:
+            window.mouseReleaseEvent(FakeEv(rect.center(), start + QPoint(400, 400)))
+            self.assertGreaterEqual(repaint.call_count, 1,
+                                    "取消拖动后必须同步重绘，图标不能消失")
+        self.assertFalse(window._mask_disabled)
+        self.assertFalse(window.mask().isEmpty())
+
+    def test_set_placements_restores_mask(self) -> None:
+        window = self._window()
+        window._set_mask_enabled(False)
+        self.assertTrue(window._mask_disabled)
+        cfg = DesktopIconsConfig(mode=MODE_RING)
+        cfg.slots = [IconSlot(i, c.id) for i, c in enumerate(self.cats)]
+        window.set_placements(LayoutEngine.compute(cfg, self.cats, [FakeScreen()]))
+        self.assertFalse(window._mask_disabled)
+        self.assertFalse(window.mask().isEmpty())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

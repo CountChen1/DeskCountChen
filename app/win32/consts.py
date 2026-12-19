@@ -150,6 +150,7 @@ _StrCmpLogicalW.restype = ctypes.c_int
 VK_LBUTTON = 0x01                      # 鼠标左键虚拟键码
 GA_ROOT = 2                            # GetAncestor 取根窗口
 VK_SHIFT = 0x10                        # 预留（未使用，保持声明面完整）
+VK_CONTROL = 0x11                      # Ctrl 虚拟键码（GetAsyncKeyState 用）
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 

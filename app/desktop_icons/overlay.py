@@ -366,6 +366,7 @@ class DesktopIconOverlay(QObject):
         else:
             window.set_use_qt_geometry(True)
             window.set_placements(placements)
+        window.repaint()
 
     def _destroy_window(self, cat_id: str, window: IconWindow) -> None:
         try:
@@ -446,6 +447,9 @@ class DesktopIconOverlay(QObject):
         else:
             window.set_use_qt_geometry(True)
             window.set_placement(placement.x, placement.y, placement.w, placement.h)
+        # Win32 几何变更后立刻同步重绘：嵌入子窗口的 update() 会被吞掉，
+        # 缩放落盘后必须 repaint 才能让用户看到新尺寸。
+        window.repaint()
 
     def _on_drag_preview(self, cat_id: str, x: int, y: int) -> None:
         """拖动中的实时落位（自由布局且已嵌入时走 Win32）。"""
@@ -462,6 +466,7 @@ class DesktopIconOverlay(QObject):
             )
         elif window._use_qt_geometry:
             window.move(gx, gy)
+        window.repaint()
 
     def _on_resize_preview(self, cat_id: str, x: int, y: int, w: int, h: int) -> None:
         """缩放过程中的实时几何预览（嵌入桌面时走 Win32）。"""

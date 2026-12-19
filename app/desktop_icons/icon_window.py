@@ -30,6 +30,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QWidget
 
 from app.config import DRAG_THRESHOLD_PX, LABEL_MAX_CHARS
+from app.win32.input_watch import control_key_down
 from app.desktop_icons.layout import (
     ICON_PADDING_PX,
     LABEL_HEIGHT_PX,
@@ -44,7 +45,8 @@ DRAG_THRESHOLD = DRAG_THRESHOLD_PX
 DEFAULT_BACKGROUND_COLOR = QColor(32, 38, 48)
 RADIUS = 10.0
 # 边框感应宽度：鼠标进入这个范围就变成缩放箭头，提示用户可拖动缩放。
-RESIZE_MARGIN_PX = 8
+# 桌面子窗口命中区域较窄，太窄会让用户"找不到缩放边框"。
+RESIZE_MARGIN_PX = 10
 ROTATION_HINT = "长按 Ctrl 键拖动图标可实现图标的旋转"
 
 
@@ -134,6 +136,14 @@ class IconWindow(QWidget):
         self._cat_signature = self._signature(cat)
         self.set_icon(self._load_pixmap(cat, icon_cache))
 
+    def _refresh(self) -> None:
+        """同步重绘：嵌入 WorkerW 的桌面子窗口里 ``update()`` 的异步重绘会被吞掉。
+
+        这是"配置已写入但画面不变 / 拖动后图标消失"的统一根因。之前只有
+        ``set_background`` 改成了 ``repaint()``，其余交互刷新仍走 ``update()``。
+        """
+        self.repaint()
+
     # -- 内容 ---------------------------------------------------------------
 
     @staticmethod
@@ -151,7 +161,7 @@ class IconWindow(QWidget):
         self.label = signature[0][:LABEL_MAX_CHARS]
         self.setToolTip(self.label)
         self.set_icon(self._load_pixmap(cat, icon_cache))
-        self.update()
+        self._refresh()
 
     def _load_pixmap(self, cat, icon_cache) -> QPixmap:
         try:
@@ -170,7 +180,7 @@ class IconWindow(QWidget):
 
     def set_icon(self, pixmap: QPixmap) -> None:
         self._pixmap = pixmap if isinstance(pixmap, QPixmap) and not pixmap.isNull() else QPixmap()
-        self.update()
+        self._refresh()
 
     def set_background(self, style: str, color: QColor | str, opacity: int) -> None:
         self._background_style = "transparent" if str(style) == "transparent" else "glass"
@@ -204,7 +214,7 @@ class IconWindow(QWidget):
         self._shape_cx = float(shape_cx)
         self._shape_cy = float(shape_cy)
         self._update_mask()
-        self.update()
+        self._refresh()
 
     def set_personal(self, size_px: int, rotation: float) -> None:
         """同步单图标的尺寸与旋转（来自配置，不触发外部写回）。"""
@@ -212,7 +222,7 @@ class IconWindow(QWidget):
         if MIN_ICON_PX <= px <= MAX_ICON_PX:
             self._px = px
         self._rotation = float(rotation or 0.0) % 360.0
-        self.update()
+        self._refresh()
 
     def set_placement(self, gx: int, gy: int, w: int, h: int) -> None:
         self._base_gx, self._base_gy = int(gx), int(gy)
@@ -316,8 +326,9 @@ class IconWindow(QWidget):
             self._pressed = True
             self._press_global = self._mouse_global(ev)
             self._last_gx, self._last_gy = self._base_gx, self._base_gy
-            modifiers = ev.modifiers()
-            ctrl = bool(modifiers & Qt.KeyboardModifier.ControlModifier)
+            # 嵌入 WorkerW 的窗口永远无焦点，Qt 的 modifiers 可能不同步；
+            # 用 Win32 真实键盘状态兜底，保证 Ctrl+拖动旋转可靠触发。
+            ctrl = bool(ev.modifiers() & Qt.KeyboardModifier.ControlModifier) or control_key_down()
             edge = self._edge_at(self._mouse_pos(ev))
             if ctrl and self._draggable:
                 self._mode = "rotate"
@@ -349,7 +360,7 @@ class IconWindow(QWidget):
             elif delta < -180.0:
                 delta += 360.0
             self._rotation = (self._rotate_start_rotation + delta) % 360.0
-            self.update()
+            self._refresh()
         elif self._mode == "resize":
             edge = self._resize_edge
             if edge in ("l", "r"):
@@ -365,6 +376,8 @@ class IconWindow(QWidget):
             nw, nh = icon_size(self._px)
             if self._geometry_callback is not None:
                 self._geometry_callback(self.cat_id, self._base_gx, self._base_gy, nw, nh)
+            # 缩放预览必须同步重绘，否则嵌入子窗口里看不到实时变化。
+            self._refresh()
         elif self._mode == "drag" and self._draggable:
             if not self._dragging and (abs(dx) > DRAG_THRESHOLD or abs(dy) > DRAG_THRESHOLD):
                 self._dragging = True

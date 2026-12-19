@@ -23,6 +23,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QWidget
 
 from app.config import DRAG_THRESHOLD_PX, LABEL_MAX_CHARS
+from app.win32.input_watch import control_key_down
 from app.desktop_icons.icon_window import (
     DEFAULT_BACKGROUND_COLOR,
     RESIZE_MARGIN_PX,
@@ -73,12 +74,33 @@ class RingWindow(QWidget):
         self._background_color = QColor(DEFAULT_BACKGROUND_COLOR)
         self._background_opacity = 55
         self._use_qt_geometry = True
+        self._mask_disabled = False
 
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setMouseTracking(True)
         self._reload_pixmaps()
+
+    def _refresh(self) -> None:
+        """同步重绘：嵌入 WorkerW 的桌面子窗口里 ``update()`` 的异步重绘会被吞掉。"""
+        self.repaint()
+
+    def _set_mask_enabled(self, enabled: bool) -> None:
+        """交互期间临时解除窗口 mask，结束后恢复扇形间隙的点击穿透。
+
+        ``setMask`` 是窗口级裁剪：拖动 / 缩放 / 旋转时绘制内容一旦移出扇形并集
+        就会被系统裁掉（表现为"图标消失"），且鼠标移出 region 后不再收到
+        ``mouseMove``。交互期间清 mask 同时解决这两个问题，交互结束由
+        ``_rebuild_paths`` 恢复精确命中形状。
+        """
+        if not enabled:
+            if not self._mask_disabled:
+                self.clearMask()
+                self._mask_disabled = True
+        elif self._mask_disabled:
+            self._mask_disabled = False
+            self._rebuild_paths()
 
     def _reload_pixmaps(self) -> None:
         self._pixmaps.clear()
@@ -105,12 +127,12 @@ class RingWindow(QWidget):
         self._by_id = {str(getattr(c, "id", "")): c for c in self._categories}
         self._px = max(16, int(px or 64))
         self._reload_pixmaps()
-        self.update()
+        self._refresh()
 
     def set_styles(self, styles: dict[str, tuple[int, float]]) -> None:
         """每个分类的 ``(size_px, rotation)``；圆环内只影响图标绘制。"""
         self._styles = dict(styles)
-        self.update()
+        self._refresh()
 
     def set_background(self, style: str, color: QColor | str, opacity: int) -> None:
         self._background_style = "transparent" if str(style) == "transparent" else "glass"
@@ -129,7 +151,7 @@ class RingWindow(QWidget):
             self._dragging = False
             self._drag_delta = QPoint(0, 0)
             self._mode = "none"
-            self.update()
+            self._refresh()
 
     def set_use_qt_geometry(self, enabled: bool) -> None:
         self._use_qt_geometry = bool(enabled)
@@ -174,6 +196,7 @@ class RingWindow(QWidget):
                 [QPoint(round(p.x()), round(p.y())) for p in polygon]
             )))
         self.setMask(region)
+        self._mask_disabled = False
 
     def set_placements(self, placements: list[PlacedIcon]) -> None:
         """整环统一重排；窗口 bounds 取所有扇形包围盒的并集。"""
@@ -190,7 +213,7 @@ class RingWindow(QWidget):
         if self._use_qt_geometry:
             self.move(self._origin)
         self._rebuild_paths()
-        self.update()
+        self._refresh()
 
     def _content_rects(self, placed: PlacedIcon) -> tuple[QRect, QRect]:
         center = self._shape_center(placed)
@@ -261,13 +284,19 @@ class RingWindow(QWidget):
         return math.degrees(math.atan2(global_pos.y() - gy, global_pos.x() - gx))
 
     def _border_hit(self, placed: PlacedIcon, pos: QPoint) -> bool:
-        """鼠标是否靠近该图标的外缘（缩放感应区）。"""
+        """鼠标是否靠近该图标的外缘（缩放感应区）。
+
+        外弧**外侧**不在窗口 mask 内，Windows 不会把鼠标消息派发给本窗口，
+        所以感应区必须主要落在外弧内侧；否则用户"移到边框旁"根本触发不了。
+        """
         if placed is None:
             return False
         r = self._radial_distance(placed, pos)
         if placed.shape == "center":
-            return abs(r - placed.outer_radius) <= max(RESIZE_MARGIN_PX, placed.outer_radius * 0.14)
-        return abs(r - placed.outer_radius) <= max(RESIZE_MARGIN_PX, placed.outer_radius * 0.08)
+            band = max(RESIZE_MARGIN_PX + 6, placed.outer_radius * 0.24)
+            return abs(r - placed.outer_radius) <= band
+        band = max(RESIZE_MARGIN_PX + 8, placed.outer_radius * 0.12)
+        return (placed.outer_radius - band) <= r <= (placed.outer_radius + 2)
 
     def mousePressEvent(self, ev) -> None:  # noqa: N802
         if ev.button() == Qt.MouseButton.LeftButton:
@@ -283,7 +312,11 @@ class RingWindow(QWidget):
             self._drag_delta = QPoint(0, 0)
             self._dragging = False
             self._mode = "drag"
-            if self._draggable and bool(ev.modifiers() & Qt.KeyboardModifier.ControlModifier):
+            # 一次交互开始即临时解除 mask：绘制内容与鼠标事件都不会被
+            # 窗口级 region 裁掉（否则拖动中图标会"消失"）。
+            self._set_mask_enabled(False)
+            ctrl = bool(ev.modifiers() & Qt.KeyboardModifier.ControlModifier) or control_key_down()
+            if self._draggable and ctrl:
                 self._mode = "rotate"
                 self._rotate_start_angle = self._angle_from_center(placed, self._drag_press)
                 self._rotate_start_rotation = self._styles.get(
@@ -324,7 +357,7 @@ class RingWindow(QWidget):
             angle = (self._rotate_start_rotation + delta) % 360.0
             old = self._styles.get(self._drag_cat, (self._px, 0.0))
             self._styles[self._drag_cat] = (old[0], angle)
-            self.update()
+            self._refresh()
         elif self._mode == "resize":
             placed = self._placement(self._drag_cat)
             if placed is not None:
@@ -332,13 +365,13 @@ class RingWindow(QWidget):
                 px = max(MIN_ICON_PX, min(MAX_ICON_PX, self._resize_start_px + delta_r))
                 old = self._styles.get(self._drag_cat, (self._px, 0.0))
                 self._styles[self._drag_cat] = (int(px), old[1])
-                self.update()
+                self._refresh()
         else:
             if not self._dragging and (abs(dx) > DRAG_THRESHOLD_PX or abs(dy) > DRAG_THRESHOLD_PX):
                 self._dragging = True
             if self._dragging:
                 self._drag_delta = QPoint(dx, dy)
-                self.update()
+                self._refresh()
         ev.accept()
 
     def mouseReleaseEvent(self, ev) -> None:  # noqa: N802
@@ -367,6 +400,10 @@ class RingWindow(QWidget):
             self._dragging = False
             self._drag_delta = QPoint(0, 0)
             self._mode = "none"
+            # 落点取消 / 换位失败时 overlay 不会重排，这里必须自己恢复 mask
+            # 并同步重绘，否则图标会一直停在"消失"状态。
+            self._set_mask_enabled(True)
+            self._refresh()
         ev.accept()
 
     def contextMenuEvent(self, ev) -> None:  # noqa: N802

@@ -20,6 +20,7 @@ from app.desktop_icons.config import DesktopIconsConfig, IconSlot  # noqa: E402
 from app.desktop_icons.icon_window import IconWindow, ROTATION_HINT  # noqa: E402
 from app.desktop_icons.layout import LayoutEngine, icon_size  # noqa: E402
 from app.desktop_icons.menu_dismiss import MenuDismissWatcher  # noqa: E402
+from app.desktop_icons.overlay import DesktopIconOverlay  # noqa: E402
 from app.desktop_icons.ring_window import RingWindow  # noqa: E402
 
 
@@ -269,6 +270,46 @@ class RingInteractionTests(unittest.TestCase):
         window.mouseMoveEvent(FakeEv(rect.center(), start + QPoint(400, 400)))
         window.mouseReleaseEvent(FakeEv(rect.center(), start + QPoint(400, 400)))
         self.assertEqual(drops, [(sector.cat_id, None)])
+
+
+class OverlayRingDropTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication(sys.argv)
+        cls.cats = [Cat("cat_a", "A"), Cat("cat_b", "B"), Cat("cat_c", "C")]
+
+    def _overlay(self):
+        cfg = DesktopIconsConfig(mode=MODE_RING)
+        cfg.slots = [IconSlot(i, c.id) for i, c in enumerate(self.cats)]
+        cfg.ensure_ring_center(self.cats)
+        ctrl = type("Ctrl", (), {"cfg": type("Cfg", (), {"categories": self.cats})()})()
+        overlay = DesktopIconOverlay(ctrl, cfg, FakeCache())
+        overlay._categories = self.cats
+        overlay._embedded = False
+        self.addCleanup(overlay.stop)
+        overlay.apply_layout()
+        return overlay
+
+    def test_center_dropped_on_empty_area_becomes_sector(self) -> None:
+        overlay = self._overlay()
+        old_center = overlay.config.ring_center.cat_id
+        # 落点取第一个扇形的全局中心，确保能算出最近扇形
+        sector = next(p for p in overlay._placements.values() if p.shape == "ring_sector")
+        pos = QPoint(sector.x + sector.w // 2, sector.y + sector.h // 2)
+        overlay._on_ring_drop(old_center, None, pos)
+        new_center = overlay.config.ring_center.cat_id
+        self.assertNotEqual(new_center, old_center)
+        placed = {p.cat_id: p for p in overlay._placements.values()}
+        self.assertTrue(placed[new_center].is_center)
+        self.assertEqual(placed[old_center].shape, "ring_sector")
+
+    def test_sector_dropped_on_empty_area_cancels(self) -> None:
+        overlay = self._overlay()
+        center = overlay.config.ring_center.cat_id
+        sector = next(c for c in ("cat_a", "cat_b", "cat_c") if c != center)
+        overlay._on_ring_drop(sector, None, QPoint(1500, 100))
+        self.assertEqual(overlay.config.ring_center.cat_id, center)
+        self.assertEqual([s.cat_id for s in overlay.config.slots], ["cat_a", "cat_b", "cat_c"])
 
 
 class FakeMenu:

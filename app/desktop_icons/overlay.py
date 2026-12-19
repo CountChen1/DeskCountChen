@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+import math
 
 from PySide6.QtCore import QObject, QPoint, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
@@ -493,13 +494,34 @@ class DesktopIconOverlay(QObject):
         self._schedule_save()
         self.apply_layout()
 
+    def _nearest_ring_sector(self, pos: QPoint) -> str | None:
+        """按落点相对圆心的角度，找最近的扇形分类（中心图标移出时用）。"""
+        center = next((p for p in self._placements.values() if p.is_center), None)
+        sectors = [p for p in self._placements.values() if p.shape == "ring_sector"]
+        if center is None or not sectors:
+            return None
+        cx = center.x + center.w / 2.0
+        cy = center.y + center.h / 2.0
+        angle = math.atan2(pos.y() - cy, pos.x() - cx)
+        winner = min(
+            sectors,
+            key=lambda p: abs((angle - p.angle + math.pi) % (2 * math.pi) - math.pi),
+        )
+        return winner.cat_id
+
     def _on_ring_drop(self, cat_id: str, target: str | None, pos: QPoint) -> None:
-        """圆环拖放：落到另一个图标上就换位；落到中心就与中心角色互换。"""
+        """圆环拖放：落在图标上就换位；中心图标落到别处自动变成扇形。"""
         if self._stopped or bool(self.config.layout_locked) or self.config.mode != MODE_RING:
             return
-        if not target or target == cat_id:
-            return
+        if target == cat_id:
+            target = None
         center = self.config.ring_center.cat_id
+        if target is None:
+            # 中心图标拖到空白处也要离开圆心（落到最近扇形），普通扇形拖空则取消。
+            if center == cat_id:
+                target = self._nearest_ring_sector(pos)
+            if not target:
+                return
         if not self.config.swap_categories(cat_id, target):
             return
         # 被拖的是中心 → 目标接管中心，被拖者落到目标的扇形位置（自动变扇形）。

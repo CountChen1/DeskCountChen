@@ -155,7 +155,9 @@ class IconWindow(QWidget):
         self._background_opacity = max(0, min(100, int(opacity)))
         if self._background_style == "transparent":
             self._background_opacity = 0
-        self.update()
+        # 桌面子窗口在普通 update() 下偶尔不触发重绘；背景设置属于即时反馈，
+        # 直接同步重绘，避免菜单勾选已变化但桌面颜色仍是旧值。
+        self.repaint()
 
     def configure_shape(
         self,
@@ -389,7 +391,7 @@ class IconWindow(QWidget):
         luminance = (0.299 * bg.red() + 0.587 * bg.green() + 0.114 * bg.blue()) / 255.0
         text_color = QColor(32, 38, 48) if luminance > 0.62 else QColor(245, 247, 250)
         painter.save()
-        painter.setClipPath(path)
+        # 背景和边框按形状绘制，但应用图标本身不再按路径裁剪，保证图标完整。
         if not self._pixmap.isNull() and icon_area.width() > 0 and icon_area.height() > 0:
             target = self._pixmap.scaled(
                 icon_area.width(), icon_area.height(),

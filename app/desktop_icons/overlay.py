@@ -13,10 +13,11 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QMenu
 
 from app import paths
-from app.desktop_icons import MODE_FREE, MODES
+from app.desktop_icons import MODE_FREE, MODE_RING, MODES
 from app.desktop_icons.config import DesktopIconsConfig
 from app.desktop_icons.context_menu import ContextMenuBuilder
 from app.desktop_icons.icon_window import IconWindow
+from app.desktop_icons.ring_window import RingWindow
 from app.desktop_icons.layout import (
     PlacedIcon,
     as_rect,
@@ -47,6 +48,7 @@ class DesktopIconOverlay(QObject):
         self.config = config if config is not None else DesktopIconsConfig()
         self.icon_cache = icon_cache
         self.windows: dict[str, IconWindow] = {}
+        self._ring_window: RingWindow | None = None
         self._placements: dict[str, PlacedIcon] = {}
         self._base_placements: dict[str, PlacedIcon] = {}
         self._categories: list = []
@@ -121,7 +123,7 @@ class DesktopIconOverlay(QObject):
             self.apply_layout()
             self._do_save()
             logger.info("桌面图标层已启动：%d 个图标，模式=%s",
-                        len(self.windows), self.config.mode)
+                        len(self._placements), self.config.mode)
             return True
         except Exception as exc:  # noqa: BLE001 - L3：吞异常、不创建任何窗口
             logger.error("桌面图标层启动失败（L3 关闭）: %s", exc)
@@ -148,6 +150,15 @@ class DesktopIconOverlay(QObject):
             except Exception:  # noqa: BLE001
                 pass
         self.windows.clear()
+        if self._ring_window is not None:
+            try:
+                if self._embedded and int(self._ring_window.winId() or 0):
+                    DesktopHost.leave_layer(int(self._ring_window.winId()))
+                self._ring_window.close()
+                self._ring_window.deleteLater()
+            except Exception:  # noqa: BLE001
+                pass
+        self._ring_window = None
         self._placements.clear()
         self._base_placements.clear()
         self._menu = None
@@ -259,6 +270,13 @@ class DesktopIconOverlay(QObject):
             placements = LayoutEngine.compute(self.config, self._categories, self._screens())
             self._base_placements = {p.cat_id: p for p in base}
             self._placements = {p.cat_id: p for p in placements}
+            if self.config.mode == MODE_RING:
+                # 圆环必须单一窗口：扇形包围盒互相重叠，多个桌面子窗口会互相遮挡。
+                for cat_id, window in list(self.windows.items()):
+                    self._destroy_window(cat_id, window)
+                self._place_ring(placements)
+                return
+            self._destroy_ring_window()
             needed = set(self._placements)
             for cat_id, window in list(self.windows.items()):
                 if cat_id not in needed:
@@ -267,6 +285,65 @@ class DesktopIconOverlay(QObject):
                 self._place_one(placement)
         except Exception as exc:  # noqa: BLE001
             logger.error("桌面图标层布局失败: %s", exc)
+
+    def _destroy_ring_window(self) -> None:
+        window = self._ring_window
+        if window is None:
+            return
+        try:
+            if self._embedded and int(window.winId() or 0):
+                DesktopHost.leave_layer(int(window.winId()))
+            window.close()
+            window.deleteLater()
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("圆环窗口销毁失败: %s", exc)
+        self._ring_window = None
+
+    def _place_ring(self, placements: list[PlacedIcon]) -> None:
+        if not placements:
+            self._destroy_ring_window()
+            return
+        window = self._ring_window
+        if window is None:
+            window = RingWindow(self._categories, self.icon_cache, self.config.icon_px)
+            if not self._embedded:
+                window.setWindowFlags(
+                    window.windowFlags() | Qt.WindowType.WindowStaysOnBottomHint
+                )
+            window.pressed.connect(self._on_icon_pressed)
+            window.clicked.connect(self._on_icon_clicked)
+            window.drag_finished.connect(self._on_drag_finished)
+            window.context_menu_requested.connect(self._on_context_menu)
+            self._ring_window = window
+        else:
+            window.refresh_categories(self._categories, self.config.icon_px)
+        window.set_draggable(not bool(self.config.layout_locked))
+        window.set_background(
+            self.config.background_style,
+            self.config.background_color,
+            self.config.background_opacity,
+        )
+        window.set_placements(placements)
+        if not window.isVisible():
+            window.show()
+        if self._embedded:
+            window.set_use_qt_geometry(False)
+            hwnd = int(window.winId() or 0)
+            if hwnd:
+                if not getattr(window, "_layer_entered", False):
+                    if DesktopHost.enter_layer(hwnd, self._host or 0):
+                        window._layer_entered = True
+                    else:
+                        window.set_use_qt_geometry(True)
+                if getattr(window, "_layer_entered", False):
+                    DesktopHost.place_child(
+                        hwnd, self._host or 0,
+                        window._origin.x(), window._origin.y(),
+                        window.width(), window.height(), self._dpr_for(window._origin.x(), window._origin.y()),
+                    )
+        else:
+            window.set_use_qt_geometry(True)
+            window.set_placements(placements)
 
     def _destroy_window(self, cat_id: str, window: IconWindow) -> None:
         try:

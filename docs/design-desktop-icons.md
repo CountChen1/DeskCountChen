@@ -11,7 +11,7 @@
 - 布局模式仅展示 `row | column | ring`；`free` 只作为旧配置兼容值保留。
 - 新增 `layout_locked`：未锁定时三种布局都允许单图标拖动；锁定时清除偏移并按纯布局重排。
 - `IconSlot` 新增 `offset_x/offset_y/has_offset`，布局计算先求基准落位，再按未锁定状态应用偏移并 clamp 到虚拟桌面。
-- 圆环 `PlacedIcon` 携带扇形几何（角度、跨度、内外半径、窗口内圆心）；`IconWindow` 用圆角多边形绘制扇形并设置 mask，中心分类使用圆形 mask。
+- 圆环 `PlacedIcon` 携带扇形几何（角度、跨度、内外半径、窗口内圆心）；整个圆环由单一 `RingWindow` 统一绘制，避免多个重叠桌面子窗口互相遮挡。各扇形独立命中/拖动，中心分类使用圆形路径，透明间隙通过联合 mask 点击穿透。
 - 新增 `background_style/background_color/background_opacity`；透明样式强制透明度 0，玻璃样式使用半透明渐变填充。
 
 ---
@@ -68,7 +68,7 @@
 
 #### 1.4 Qt 原生窗口如何接入桌面层
 
-- 每个图标窗口是 `QWidget`，flags = `FramelessWindowHint | Tool`，属性 `WA_TranslucentBackground`，并在 `show()` 之后用 `int(winId())` 取 HWND。
+- 自由/横条/竖条的每个图标窗口是 `QWidget`；圆环则使用一个 `RingWindow` 承载全部扇形。两者 flags = `FramelessWindowHint | Tool`，属性 `WA_TranslucentBackground`，并在 `show()` 之后用 `int(winId())` 取 HWND。
 - 依次：`SetWindowLongPtr(GWL_EXSTYLE, 原值 | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, 清 WS_EX_APPWINDOW)` → `SetParent(hwnd, host)` → `SetWindowPos(hwnd, HWND_TOP, ..., SWP_NOACTIVATE | SWP_SHOWWINDOW)`。
 - **几何更新走 Win32 `SetWindowPos(hwnd, ..., SWP_NOZORDER | SWP_NOACTIVATE)`，不走 Qt `move()`**：对已 `SetParent` 到外部 HWND 的窗口，Qt 的 `move()` 坐标语义可能变化；显式用 `ScreenToClient(host, pt)` 把"全局物理像素"换算成父客户区坐标，最可控。
 - **坐标基准统一**：持久化与布局计算全部用 **Qt 逻辑坐标**；渲染清晰度由各屏 `devicePixelRatio` 决定。Win32 边界入口处：逻辑坐标 × 对应屏 DPR → 物理像素 → `ScreenToClient` → 父客户区。DPR 换算封装在 `win32/desktop_host.py`，纯函数部分可单测。

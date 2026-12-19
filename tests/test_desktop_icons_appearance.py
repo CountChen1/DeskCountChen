@@ -84,6 +84,19 @@ class IconAppearanceTests(unittest.TestCase):
         self.assertTrue(window.rect().contains(icon_rect))
         self.assertTrue(window.rect().contains(label_rect))
 
+    def test_background_color_and_opacity_repaint_immediately(self) -> None:
+        window = self._window()
+        window.set_icon(QPixmap())
+        window.set_background("glass", "#FF0000", 80)
+        window.show()
+        self.app.processEvents()
+        red = window.grab().toImage().pixelColor(50, 10)
+        self.assertGreater(red.alpha(), 0)
+        self.assertGreater(red.red(), red.green())
+        window.set_background("transparent", "#FF0000", 80)
+        self.app.processEvents()
+        self.assertEqual(window.grab().toImage().pixelColor(50, 10).alpha(), 0)
+
     def test_transparent_background_forces_zero_opacity(self) -> None:
         window = self._window()
         window.set_background("transparent", "#112233", 80)

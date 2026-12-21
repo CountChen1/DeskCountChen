@@ -49,6 +49,28 @@ INI_TEXT_MAX = 64 * 1024   # .url 文本读取上限（防病态大文件）
 IMAGE_ICON_SUFFIXES = {".ico", ".png", ".bmp", ".jpg", ".jpeg", ".gif"}
 
 
+def normalize_pixmap_dpr(pixmap: QPixmap) -> QPixmap:
+    """把带 ``devicePixelRatio`` 的位图还原成「1 位图像素 = 1 逻辑像素」。
+
+    为什么必须做（2026-12-21 实测）：在 125% 缩放的 Windows 上
+    ``QIcon(path).pixmap(QSize(92, 92))`` 返回的是 **115×115、dpr=1.25** 的位图；
+    ``QPixmap.scaled()`` 会把这个 1.25 原样传到新位图上。绘制时 Qt 按 dpr 重新折算
+    尺寸（64 像素 → 51.2 逻辑像素），而 ``drawPixmap(x, y, pm)`` 的 x/y 是逻辑坐标、
+    不跟着折算，于是图片永远**贴着盒子的左上角**、右边和下边留出大块空白——
+    这就是用户反复看到的"上传的图片在图标框里歪、左右间距不相等"。
+
+    归一化后位图的 ``width()/height()`` 就是真实像素，后续居中与缩放算术才成立。
+    """
+    if not isinstance(pixmap, QPixmap) or pixmap.isNull():
+        return pixmap
+    dpr = float(pixmap.devicePixelRatio() or 1.0)
+    if abs(dpr - 1.0) < 1e-6:
+        return pixmap
+    image = pixmap.toImage()
+    image.setDevicePixelRatio(1.0)
+    return QPixmap.fromImage(image)
+
+
 class IconCache:
     """QFileIconProvider 封装 + FIFO 缓存 + 代码绘制的默认分类图标。
 
@@ -76,6 +98,7 @@ class IconCache:
             return 0
 
     def _cache_put(self, key: tuple, pm: QPixmap) -> QPixmap:
+        pm = normalize_pixmap_dpr(pm)
         self._cache[key] = pm
         self._cache.move_to_end(key)
         while len(self._cache) > CACHE_MAX:

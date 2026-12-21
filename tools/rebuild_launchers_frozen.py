@@ -3,9 +3,9 @@
 用法（venv 内，QT 走 offscreen，不弹任何窗口）::
 
     .venv/Scripts/python.exe tools/rebuild_launchers_frozen.py \\
-        --exe "E:\\desktopbox\\DeskCountChen\\DeskCountChen.exe" \\
-        --app-dir "C:\\Users\\Z\\DeskCountChen" \\
-        --publish-dir "E:\\快捷方式SAO"
+        --exe "D:\\DeskCountChen\\DeskCountChen\\DeskCountChen.exe" \\
+        --app-dir "C:\\Users\\user\\DeskCountChen" \\
+        --publish-dir "D:\\IconData"
 
 做什么：
 1. 从 ``--app-dir``（源码态 APP_DIR）读 .config.json 拿到分类清单与同步设置；

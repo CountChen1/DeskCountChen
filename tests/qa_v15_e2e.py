@@ -10,16 +10,16 @@ v1.5 给每个分类新增了 ``material`` 字段，**任何一次真实启动�
 因此本脚本：
 
 1. 只**读**真实配置，把它复制到临时 ``USERPROFILE\\DeskCountChen\\.config.json``
-   （``app.data_root`` 仍指向真实 ``E:\\快捷方式SAO``）；
+   （``app.data_root`` 仍指向真实 ``D:\\IconData``）；
 2. 用 ``USERPROFILE=<临时目录>`` 起真进程 → ``paths.APP_DIR`` 落在临时目录，
    ``.icons / .ico / .launchers / .logs`` 全部在临时目录重建；
-3. 分类数据根仍是真实的 ``E:\\快捷方式SAO``，所以**分类数 / 条目数 / 名称**
+3. 分类数据根仍是真实的 ``D:\\IconData``，所以**分类数 / 条目数 / 名称**
    都是真实数据；且只读（打开面板不写 ``.order.json``，已核对
    ``FolderModel.reload`` 只读）。
 
 ## 判据（与验收清单 F 对应）
 
-- 日志确认「数据根 = E:\\快捷方式SAO」与「6 个分类」；
+- 日志确认「数据根 = D:\\IconData」与「6 个分类」；
 - 启动无异常、无 crash.log；
 - 第二实例 ``--open "游戏加速"`` → 第一实例日志出现「面板已打开: 游戏加速（27 条目）」；
 - 结束后两个进程都退出，无残留。
@@ -43,7 +43,7 @@ REAL_HOME = Path(os.environ.get("USERPROFILE", str(Path.home())))
 REAL_CONFIG = REAL_HOME / "DeskCountChen" / ".config.json"
 OUT_DIR = Path(os.environ.get("TEMP", ".")) / "qa_v15"
 WORK = OUT_DIR / "e2e_home"          # 隔离的 USERPROFILE
-EXPECTED_ROOT = r"E:\快捷方式SAO"
+EXPECTED_ROOT = r"D:\IconData"
 WAKE_DIR = "游戏加速"
 EXPECTED_ITEMS = 27
 STARTUP_TIMEOUT_S = 40.0

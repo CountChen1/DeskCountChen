@@ -1,0 +1,282 @@
+"""边框颜色 + 文字透明度（第 20 批）。
+
+用户口径：
+- 「边框颜色…」按钮放在「无边框模式」这一行的右边；
+- 「文字透明度」拉条放在「文字颜色…」按钮的上方；
+- 两项都要进「应用至全局」的覆盖范围。
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import sys
+import unittest
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from PySide6.QtGui import QColor, QImage  # noqa: E402
+from PySide6.QtWidgets import QApplication, QCheckBox, QHBoxLayout  # noqa: E402
+
+from app.desktop_icons import MODE_RING  # noqa: E402
+from app.desktop_icons.config import DesktopIconsConfig, IconSlot  # noqa: E402
+from app.desktop_icons.context_menu import ContextMenuBuilder  # noqa: E402
+from app.desktop_icons.icon_window import IconWindow  # noqa: E402
+from app.desktop_icons.layout import compute  # noqa: E402
+from app.desktop_icons.ring_window import RingWindow  # noqa: E402
+from tests.test_desktop_icons_layout import PRIMARY, _config, _slot  # noqa: E402
+from tests.test_desktop_icons_ring_content import RING_CATS, RedCache, _render  # noqa: E402
+
+_APP = QApplication.instance() or QApplication(sys.argv[:1])
+
+
+def _ring_scene():
+    cfg = _config(MODE_RING, slots=[_slot(i, cat.id) for i, cat in enumerate(RING_CATS)])
+    for slot in cfg.slots:
+        slot.background_style = "transparent"
+    placed = compute(cfg, RING_CATS, [PRIMARY])
+    win = RingWindow(RING_CATS, RedCache(), 64)
+    win.set_placements(placed)
+    win.resize(600, 600)
+    win.set_backgrounds({c.id: ("transparent", "#3BA7FF", 0) for c in RING_CATS})
+    return cfg, win
+
+
+def _pixels(image: QImage, predicate) -> list[tuple[int, int, int, int, int]]:
+    hits = []
+    for y in range(image.height()):
+        for x in range(image.width()):
+            c = image.pixelColor(x, y)
+            if c.alpha() > 30 and predicate(c):
+                hits.append((x, y, c.red(), c.green(), c.blue()))
+    return hits
+
+
+class ConfigFieldTests(unittest.TestCase):
+    def test_border_color_and_label_opacity_round_trip(self) -> None:
+        slot = IconSlot.from_dict({
+            "cat_id": "cat_a",
+            "border_color": "#ff00aa",
+            "label_opacity": 40,
+        })
+        self.assertEqual(slot.border_color, "#FF00AA")
+        self.assertEqual(slot.label_opacity, 40)
+        data = slot.to_dict()
+        self.assertEqual(data["border_color"], "#FF00AA")
+        self.assertEqual(data["label_opacity"], 40)
+
+    def test_invalid_border_color_is_dropped(self) -> None:
+        slot = IconSlot.from_dict({"cat_id": "cat_a", "border_color": "红色"})
+        self.assertIsNone(slot.border_color)
+        slot = IconSlot.from_dict({"cat_id": "cat_a", "label_opacity": 999})
+        self.assertEqual(slot.label_opacity, 100, "越界值夹到 100，而不是保留 999")
+
+    def test_setters_and_apply_all(self) -> None:
+        cfg = DesktopIconsConfig(slots=[
+            IconSlot(index=0, cat_id="cat_a"),
+            IconSlot(index=1, cat_id="cat_b"),
+        ])
+        cfg.set_icon_border_color("cat_a", "#00ff88")
+        self.assertEqual(cfg.icon_border_color("cat_a"), "#00FF88")
+        self.assertIsNone(cfg.icon_border_color("cat_b"))
+        cfg.set_icon_border_color("cat_a", "#123456", apply_all=True)
+        self.assertEqual(cfg.icon_border_color("cat_b"), "#123456")
+
+        self.assertEqual(cfg.icon_label_opacity("cat_a"), 100)
+        cfg.set_icon_label_opacity("cat_a", 30)
+        self.assertEqual(cfg.icon_label_opacity("cat_a"), 30)
+        self.assertEqual(cfg.icon_label_opacity("cat_b"), 100)
+        cfg.set_icon_label_opacity("cat_a", None, apply_all=True)
+        self.assertEqual(cfg.icon_label_opacity("cat_a"), 100)
+        cfg.set_icon_border_color("cat_a", None, apply_all=True)
+        self.assertIsNone(cfg.icon_border_color("cat_b"))
+
+    def test_slot_swap_carries_border_color_and_label_opacity(self) -> None:
+        cfg = DesktopIconsConfig(slots=[
+            IconSlot(index=0, cat_id="cat_a", border_color="#111111", label_opacity=20),
+            IconSlot(index=1, cat_id="cat_b", border_color="#222222", label_opacity=80),
+        ])
+        self.assertTrue(cfg.move_to_slot_index("cat_a", 1))
+        # 互换的是"槽位内容"：图标带着自己的外观一起换位，不会被目标槽位的设置覆盖
+        self.assertEqual(cfg.slot_for("cat_a").index, 1)
+        self.assertEqual(cfg.icon_border_color("cat_a"), "#111111")
+        self.assertEqual(cfg.icon_label_opacity("cat_a"), 20)
+        self.assertEqual(cfg.icon_border_color("cat_b"), "#222222")
+        self.assertEqual(cfg.icon_label_opacity("cat_b"), 80)
+
+
+class BorderColorPaintTests(unittest.TestCase):
+    def _boundary_color(self, win: RingWindow, cat_id: str):
+        """取该扇形外弧中点的描边像素颜色（避开红色图标本体）。"""
+        placed = next(p for p in win._placements if p.cat_id == cat_id)
+        inner, outer = win._sector_radii(placed)
+        center = win._shape_center(placed)
+        angle = placed.angle
+        image = _render(win)
+        best = None
+        for offset in (0.75, 1.25, 1.75):
+            x = int(round(center.x() + (outer - offset) * math.cos(angle)))
+            y = int(round(center.y() + (outer - offset) * math.sin(angle)))
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    c = image.pixelColor(x + dx, y + dy)
+                    if c.alpha() > 60 and best is None:
+                        best = c
+        return best
+
+    def test_ring_sector_uses_custom_border_color(self) -> None:
+        _cfg, win = _ring_scene()
+        self.addCleanup(win.close)
+        cat_id = RING_CATS[0].id
+        win.set_border_colors({cat_id: "#FF0000"})
+        color = self._boundary_color(win, cat_id)
+        self.assertIsNotNone(color, "边界上没取到描边像素")
+        self.assertGreater(color.red(), 150)
+        self.assertLess(color.green(), 90)
+
+    def test_ring_sector_defaults_to_background_derived_border(self) -> None:
+        _cfg, win = _ring_scene()
+        self.addCleanup(win.close)
+        cat_id = RING_CATS[0].id
+        color = self._boundary_color(win, cat_id)
+        self.assertIsNotNone(color)
+        self.assertFalse(
+            color.red() > 150 and color.green() < 90,
+            "默认边框不该是红色（那是自定义色）",
+        )
+        self.assertGreater(color.blue(), 150)
+
+    def test_row_window_uses_custom_border_color(self) -> None:
+        win = IconWindow(RING_CATS[0], RedCache(), 64)
+        self.addCleanup(win.close)
+        win.resize(140, 120)
+        win.set_background("transparent", "#3BA7FF", 0)
+        win.set_border_color("#00FF00")
+        image = _render(win)
+        greens = _pixels(image, lambda c: c.green() > 170 and c.red() < 110 and c.blue() < 110)
+        self.assertTrue(greens, "横条窗口的自定义边框颜色没有生效")
+
+
+class LabelOpacityPaintTests(unittest.TestCase):
+    def _label_alpha(self, opacity: int) -> int:
+        cat = type(RING_CATS[0])("ring_label", "影音娱乐")
+        win = IconWindow(cat, RedCache(), 64)
+        self.addCleanup(win.close)
+        win.set_placement(0, 0, 180, 150)
+        win.resize(180, 150)
+        win.set_background("transparent", "#3BA7FF", 0)
+        win.set_label_color("#FFFFFF")
+        win.set_label_opacity(opacity)
+        image = _render(win)
+        # 文字区在图标区下方；白色文字像素的 alpha 峰值即文字不透明度
+        best = 0
+        for y in range(image.height()):
+            for x in range(image.width()):
+                c = image.pixelColor(x, y)
+                if c.alpha() > 10 and c.red() > 200 and c.green() > 200 and c.blue() > 200:
+                    best = max(best, c.alpha())
+        return best
+
+    def test_label_opacity_scales_text_alpha(self) -> None:
+        full = self._label_alpha(100)
+        half = self._label_alpha(40)
+        self.assertGreater(full, 100, "100% 时应当有实心文字像素")
+        self.assertLess(half, full * 0.75, f"40% 文字没有变淡：{full} → {half}")
+        self.assertGreater(half, 0, "40% 时文字不应完全消失")
+
+
+class QuickSettingsLayoutTests(unittest.TestCase):
+    """控件位置：边框颜色按钮在无边框这一行右侧；文字透明度在文字颜色按钮上方。"""
+
+    def _panel(self):
+        from app.desktop_icons.quick_settings import IconQuickSettings
+
+        cfg, win = _ring_scene()
+        self.addCleanup(win.close)
+        panel = IconQuickSettings(
+            cat_id=RING_CATS[0].id,
+            cat_label=str(getattr(RING_CATS[0], "label", "") or "分类"),
+            config=cfg,
+            categories=RING_CATS,
+            dispatch=lambda *_a, **_k: None,
+        )
+        self.addCleanup(panel.close)
+        return panel
+
+    def _rows(self, panel) -> list[list]:
+        """把浮窗主体按"行"拆开：每个 QLayout 项就是一行，单控件也是一行。"""
+        body = panel._body
+        rows = []
+        for i in range(body.count()):
+            item = body.itemAt(i)
+            if item.layout() is not None:
+                lay = item.layout()
+                rows.append([lay.itemAt(j).widget() for j in range(lay.count())])
+            elif item.widget() is not None:
+                rows.append([item.widget()])
+            else:
+                rows.append([])
+        return [[w for w in row if w is not None] for row in rows]
+
+    def test_border_color_button_sits_on_borderless_row(self) -> None:
+        panel = self._panel()
+        rows = self._rows(panel)
+        target = next(
+            (row for row in rows if panel._borderless in row), None
+        )
+        self.assertIsNotNone(target, "没找到无边框模式那一行")
+        self.assertIn(
+            panel._border_color_btn, target,
+            "边框颜色按钮必须和无边框模式在同一行",
+        )
+        self.assertGreater(
+            target.index(panel._border_color_btn),
+            target.index(panel._borderless),
+            "边框颜色按钮必须在无边框模式的右边",
+        )
+
+    def test_label_opacity_slider_exists_and_above_label_color(self) -> None:
+        panel = self._panel()
+        self.assertIsNotNone(panel._label_opacity_slider)
+        self.assertEqual(panel._label_opacity_slider.value(), 100)
+        # 板内顺序：文字透明度拉条的行索引 < 文字颜色按钮所在行的索引
+        body = panel._body
+        rows = []
+        for i in range(body.count()):
+            item = body.itemAt(i)
+            widgets = []
+            if item.layout() is not None:
+                lay = item.layout()
+                widgets = [lay.itemAt(j).widget() for j in range(lay.count())]
+            elif item.widget() is not None:
+                widgets = [item.widget()]
+            rows.append([w for w in widgets if w is not None])
+        slider_index = next(
+            i for i, row in enumerate(rows) if panel._label_opacity_slider in row
+        )
+        color_index = next(
+            i for i, row in enumerate(rows) if panel._label_color_name in row
+        )
+        self.assertLess(slider_index, color_index, "文字透明度要放在文字颜色上方")
+
+    def test_apply_all_checkbox_mentions_new_options(self) -> None:
+        panel = self._panel()
+        text = panel._apply_all.text()
+        self.assertIn("边框颜色", text)
+        self.assertIn("文字透明度", text)
+
+
+class ActionWiringTests(unittest.TestCase):
+    def test_action_constants_exist(self) -> None:
+        self.assertEqual(
+            ContextMenuBuilder.ACTION_SET_ICON_BORDER_COLOR, "set_icon_border_color"
+        )
+        self.assertEqual(
+            ContextMenuBuilder.ACTION_SET_ICON_LABEL_OPACITY, "set_icon_label_opacity"
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

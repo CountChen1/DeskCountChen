@@ -177,6 +177,223 @@ def place_child(
         return False
 
 
+# 桌面外壳自家的窗口类名：命中这些说明图标层被桌面 DefView 盖住（点不到）
+SHELL_CLASS_NAMES = frozenset({
+    "SysListView32", "SHELLDLL_DefView", "Progman", "WorkerW",
+    "SysHeader32", "CtrlNotifySink",
+})
+
+# 桌面挂件类窗口（SAO Utils HUD、Rainmeter 等）常见特征：
+# LAYERED + TOOLWINDOW（无任务栏项、自绘透明表面）。它们是普通顶层窗口，
+# 永远在 WorkerW 子窗口（图标层）之上；矩形与图标层重叠时会遮住图标
+# 画面并抢走点击——用户看到的是"图标被切断 / 不翼而飞 / 缩放边框点不到"。
+_HUD_SHELL_CLASSES = frozenset({
+    "Progman", "WorkerW", "SHELLDLL_DefView", "SysListView32",
+    "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Start", "SearchUX_TXSearchBox",
+    "Windows.UI.Core.CoreWindow", "TaskListThumbnailWnd", "tooltips_class32",
+    "SysShadow", "DropTarget", "ForegroundStaging", "Xaml_Expeditor",
+})
+
+
+# 最近一次枚举到的桌面挂件带：只在变化时打日志（看门狗每 1.5s 会调用一次）
+_last_hud_bands: tuple = ()
+
+
+def desktop_hud_bands() -> list[tuple[int, int, int, int]]:
+    """枚举"桌面挂件"窗口矩形（物理像素，(l, t, r, b)）。
+
+    判据：可见顶层窗 + LAYERED + TOOLWINDOW + 非本进程 + 非外壳类 + 尺寸
+    至少 40×24。悬浮视频窗通常 LAYERED+TOPMOST 而无 TOOLWINDOW，不会误伤；
+    需要躲开的是 SAO/Rainmeter 这类常驻桌面 HUD。失败或无命中返回 []。
+    """
+    bands: list[tuple[int, int, int, int]] = []
+    try:
+        own_pid = int(ctypes.windll.kernel32.GetCurrentProcessId())
+
+        def _enum_cb(hwnd: Any, _lparam: Any) -> bool:
+            try:
+                if not consts._IsWindowVisible(wintypes.HWND(hwnd)):
+                    return True
+                cls = _class_name(_as_int(hwnd))
+                if not cls or cls in _HUD_SHELL_CLASSES:
+                    return True
+                exstyle = int(consts._GetWindowLongPtrW(wintypes.HWND(hwnd), consts.GWL_EXSTYLE))
+                if not (exstyle & consts.WS_EX_LAYERED and exstyle & consts.WS_EX_TOOLWINDOW):
+                    return True
+                pid = wintypes.DWORD(0)
+                consts._GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
+                if int(pid.value) == own_pid:
+                    return True
+                rect = wintypes.RECT()
+                if not consts._GetWindowRect(wintypes.HWND(hwnd), ctypes.byref(rect)):
+                    return True
+                width, height = rect.right - rect.left, rect.bottom - rect.top
+                if width < 40 or height < 24 or width * height > 1920 * 1080 * 4:
+                    return True
+                # 只认"条状挂件"：普通应用窗口偶尔也带 LAYERED+TOOLWINDOW，
+                # 若按整块避开，小尺寸的圆环会被挤到屏幕角落去。
+                try:
+                    user32 = ctypes.windll.user32
+                    screen_w = int(user32.GetSystemMetrics(0)) or 1920
+                    screen_h = int(user32.GetSystemMetrics(1)) or 1080
+                except Exception:  # noqa: BLE001
+                    screen_w, screen_h = 1920, 1080
+                if width * height > screen_w * screen_h * 0.25:
+                    return True
+                bands.append((int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)))
+            except Exception:  # noqa: BLE001
+                pass
+            return True
+
+        consts._EnumWindows(consts.WNDENUMPROC(_enum_cb), 0)
+        global _last_hud_bands
+        signature = tuple(sorted(bands))
+        if signature != _last_hud_bands:
+            _last_hud_bands = signature
+            if signature:
+                logger.info("检测到桌面挂件带: %s", bands)
+            else:
+                logger.info("桌面挂件带: 无")
+        return bands
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("desktop_hud_bands 失败: %s", exc)
+        return []
+
+
+def raise_child(hwnd: int) -> bool:
+    """把已嵌入的图标窗提到宿主子窗口最上层（不动位置 / 尺寸 / 激活）。"""
+    if not hwnd:
+        return False
+    try:
+        ok = consts._SetWindowPos(
+            wintypes.HWND(hwnd), wintypes.HWND(consts.HWND_TOP),
+            0, 0, 0, 0,
+            consts.SWP_NOMOVE | consts.SWP_NOSIZE | consts.SWP_NOACTIVATE,
+        )
+        return bool(ok)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("raise_child 失败 hwnd=%s: %s", hwnd, exc)
+        return False
+
+
+def raise_topmost(hwnd: int) -> bool:
+    """把顶层/弹出窗置为 HWND_TOPMOST（不动位置 / 尺寸 / 激活）。
+
+    用途：右键菜单是嵌进 WorkerW 的图标窗弹出的 QMenu，桌面外壳（DefView /
+    SysListView32）会被系统反复提到它上面，导致菜单"看得见但点不动"。菜单可见
+    期间把菜单窗钉在最上层即可稳定接收点击。
+    """
+    if not hwnd:
+        return False
+    try:
+        ok = consts._SetWindowPos(
+            wintypes.HWND(hwnd), wintypes.HWND(consts.HWND_TOPMOST),
+            0, 0, 0, 0,
+            consts.SWP_NOMOVE | consts.SWP_NOSIZE | consts.SWP_NOACTIVATE,
+        )
+        return bool(ok)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("raise_topmost 失败 hwnd=%s: %s", hwnd, exc)
+        return False
+
+
+def apply_window_rgn(hwnd: int, hrgn: int) -> bool:
+    """把原生区域（HRGN）设到窗口上：区域内的点击归窗口，其余穿透给桌面。
+
+    Qt 的 ``setMask`` 在窗口被 SetParent 嵌进 WorkerW 之后不再落到原生窗口上
+    （真机实测 GetWindowRgn 返回 0）。圆环窗口铺满整屏时若不自己设区域，桌面上
+    的任何点击都会被它吃掉，所以这里直接 ``SetWindowRgn``。
+    """
+    if not hwnd or not hrgn:
+        return False
+    try:
+        ok = bool(consts._SetWindowRgn(wintypes.HWND(hwnd), int(hrgn), True))
+        if not ok:
+            consts._DeleteObject(int(hrgn))
+        return ok
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("apply_window_rgn 失败 hwnd=%s: %s", hwnd, exc)
+        return False
+
+
+def clear_window_region(hwnd: int) -> bool:
+    """清掉窗口区域（恢复整矩形）：交互期间临时解除，结束后再重设。"""
+    if not hwnd:
+        return False
+    try:
+        consts._SetWindowRgn(wintypes.HWND(hwnd), 0, True)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("clear_window_region 失败 hwnd=%s: %s", hwnd, exc)
+        return False
+
+
+def window_region_kind(hwnd: int) -> int:
+    """窗口是否带区域（0 = 整矩形、没有区域）。真机自检用。"""
+    if not hwnd:
+        return 0
+    try:
+        probe = consts._CreateRectRgn(0, 0, 1, 1)
+        try:
+            return int(consts._GetWindowRgn(wintypes.HWND(hwnd), probe))
+        finally:
+            if probe:
+                consts._DeleteObject(probe)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def refresh_window(hwnd: int) -> bool:
+    """强制桌面子窗口立即重绘（失效 + 立刻更新 + 含子窗口）。
+
+    注意：嵌入 WorkerW 的分层子窗口在几何/背景变化后，Qt 侧的 ``update()``
+    基本会被吞掉（窗口句柄处于非 exposed 状态，``repaint()`` 也不进
+    ``paintEvent``），只有重新创建窗口才会真正重画。所以这里只做一次
+    ``RedrawWindow``，背景改动靠 overlay 重建窗口保证生效。
+    """
+    if not hwnd:
+        return False
+    try:
+        flags = (consts.RDW_INVALIDATE | consts.RDW_UPDATENOW
+                 | consts.RDW_ALLCHILDREN | consts.RDW_FRAME)
+        return bool(consts._RedrawWindow(wintypes.HWND(hwnd), None, None, flags))
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("refresh_window 失败 hwnd=%s: %s", hwnd, exc)
+        return False
+
+
+def hwnd_at(gx: int, gy: int, dpr: float = 1.0) -> tuple[int, str]:
+    """全局逻辑坐标处命中的窗口 ``(hwnd, class_name)``；失败返回 ``(0, "")``。"""
+    try:
+        scale = float(dpr) if dpr and dpr > 0 else 1.0
+        pt = wintypes.POINT(int(round(gx * scale)), int(round(gy * scale)))
+        hwnd = _as_int(consts._WindowFromPoint(pt))
+        return hwnd, (_class_name(hwnd) if hwnd else "")
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("hwnd_at 失败 (%s,%s): %s", gx, gy, exc)
+        return 0, ""
+
+
+def parent_of(hwnd: int) -> int:
+    """``GetAncestor(GA_PARENT)``（嵌入判据；失败返回 0）。"""
+    if not hwnd:
+        return 0
+    try:
+        return _as_int(consts._GetAncestor(wintypes.HWND(hwnd), consts.GA_PARENT))
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def is_alive(hwnd: int) -> bool:
+    """窗口句柄是否仍然有效。"""
+    if not hwnd:
+        return False
+    try:
+        return bool(consts._IsWindow(wintypes.HWND(hwnd)))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def leave_layer(hwnd: int) -> None:
     """把图标窗从桌面宿主脱离（调用方随后销毁窗口；失败不抛）。"""
     if not hwnd:
@@ -266,6 +483,46 @@ class DesktopHost:
     @staticmethod
     def leave_layer(hwnd: int) -> None:
         leave_layer(hwnd)
+
+    @staticmethod
+    def apply_window_rgn(hwnd: int, hrgn: int) -> bool:
+        return apply_window_rgn(hwnd, hrgn)
+
+    @staticmethod
+    def window_region_kind(hwnd: int) -> int:
+        return window_region_kind(hwnd)
+
+    @staticmethod
+    def clear_window_region(hwnd: int) -> bool:
+        return clear_window_region(hwnd)
+
+    @staticmethod
+    def raise_child(hwnd: int) -> bool:
+        return raise_child(hwnd)
+
+    @staticmethod
+    def desktop_hud_bands() -> list[tuple[int, int, int, int]]:
+        return desktop_hud_bands()
+
+    @staticmethod
+    def raise_topmost(hwnd: int) -> bool:
+        return raise_topmost(hwnd)
+
+    @staticmethod
+    def refresh_window(hwnd: int) -> bool:
+        return refresh_window(hwnd)
+
+    @staticmethod
+    def hwnd_at(gx: int, gy: int, dpr: float = 1.0) -> tuple[int, str]:
+        return hwnd_at(gx, gy, dpr)
+
+    @staticmethod
+    def parent_of(hwnd: int) -> int:
+        return parent_of(hwnd)
+
+    @staticmethod
+    def is_alive(hwnd: int) -> bool:
+        return is_alive(hwnd)
 
     @staticmethod
     def probe_host_chain() -> dict:

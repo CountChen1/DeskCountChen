@@ -147,14 +147,14 @@ class SettingsV14Tests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         path = Path(tmp.name) / ".config.json"
         cfg = AppConfig(config_path=path)
-        cfg.app.data_root = "E:\\快捷方式SAO"
+        cfg.app.data_root = "D:\\IconData"
         cfg.app.shortcut_mode = "desktop"
         cfg.app.strip_extensions = False
         cfg.app.strip_shortcut_overlay = False
         cfg.app.category_exclude = ["桌面"]
         cfg.save()
         again = AppConfig.load(path)
-        self.assertEqual(again.app.data_root, "E:\\快捷方式SAO")
+        self.assertEqual(again.app.data_root, "D:\\IconData")
         self.assertEqual(again.app.shortcut_mode, "desktop")
         self.assertFalse(again.app.strip_extensions)
         self.assertFalse(again.app.strip_shortcut_overlay)

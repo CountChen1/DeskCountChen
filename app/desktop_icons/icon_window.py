@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import logging
 import math
+import os
+from typing import Callable
 
-from PySide6.QtCore import QPoint, QPointF, QRect, QSize, Qt, Signal
+from PySide6.QtCore import QPoint, QPointF, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QCursor,
@@ -22,6 +24,7 @@ from PySide6.QtGui import (
     QLinearGradient,
     QPainter,
     QPainterPath,
+    QPen,
     QPixmap,
     QPolygon,
     QRegion,
@@ -30,13 +33,22 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QWidget
 
 from app.config import DRAG_THRESHOLD_PX, LABEL_MAX_CHARS
+from app.desktop_icons.painting import centered_pixmap, refresh
+from app.icon_provider import normalize_pixmap_dpr
 from app.win32.input_watch import control_key_down
 from app.desktop_icons.layout import (
+    BORDER_WIDTH_PX,
+    DEFAULT_FONT_PX,
+    DEFAULT_ICON_PX,
+    HOVER_BORDER_WIDTH_PX,
     ICON_PADDING_PX,
     LABEL_HEIGHT_PX,
     MAX_ICON_PX,
     MIN_ICON_PX,
+    TRANSPARENT_BORDER_ALPHA,
+    frame_size,
     icon_size,
+    label_height,
 )
 
 logger = logging.getLogger(__name__)
@@ -48,6 +60,15 @@ RADIUS = 10.0
 # 桌面子窗口命中区域较窄，太窄会让用户"找不到缩放边框"。
 RESIZE_MARGIN_PX = 10
 ROTATION_HINT = "长按 Ctrl 键拖动图标可实现图标的旋转"
+
+
+def resize_hint_text(px: int, h_px: int | None = None) -> str:
+    """缩放过程中的醒目提示：当前尺寸 + 旋转快捷键（宽高不同时显示 宽 × 高）。"""
+    if h_px and int(h_px) != int(px):
+        size = f"{int(px)} × {int(h_px)} px"
+    else:
+        size = f"{int(px)} px"
+    return f"图标大小 {size}　·　{ROTATION_HINT}"
 
 
 def _rounded_polygon(points: list[QPointF], radius: float) -> QPainterPath:
@@ -83,6 +104,8 @@ class IconWindow(QWidget):
     context_menu_requested = Signal(str, QPoint)
     drag_finished = Signal(str, int, int)
     resize_finished = Signal(str, int)
+    # 宽高独立的缩放结果 ``(cat_id, 图标区宽, 图标区高)``；resize_finished 只带宽度。
+    size_changed = Signal(str, int, int)
     rotate_finished = Signal(str, float)
     # 操作提示：非空文本 + 全局坐标显示；空文本隐藏。
     operation_hint = Signal(str, QPoint)
@@ -92,8 +115,16 @@ class IconWindow(QWidget):
         self.cat_id = str(getattr(cat, "id", "") or "")
         self.label = str(getattr(cat, "label", "") or getattr(cat, "dir", "") or "")[:LABEL_MAX_CHARS]
         self._px = max(16, int(px or 64))
+        self._h_px = self._px
         self._w, self._h = icon_size(self._px)
         self._pixmap = QPixmap()
+        self._cat = cat
+        self._icon_cache = icon_cache
+        # 0 = 用默认值；由 overlay 按配置设置（图标大小 / 文字大小）
+        self._pad = 0
+        self._font_px = 0
+        # 图标内容尺寸（菜单里的"图标大小"）；0 = 跟随外框铺满图标区
+        self._content_px = 0
         self._draggable = False
         self._pressed = False
         self._dragging = False
@@ -116,11 +147,26 @@ class IconWindow(QWidget):
         self._background_style = "glass"
         self._background_color = QColor(DEFAULT_BACKGROUND_COLOR)
         self._background_opacity = 55
+        # "" = 自动（按背景亮度取深 / 浅文字色）；否则为 #RRGGBB
+        self._label_color: str = ""
+        # 文字不透明度（0–100，只作用于图标下方文字）
+        self._label_opacity = 100
+        # "" = 自动（玻璃白 / 跟随背景色）；否则为 #RRGGBB
+        self._border_color: str = ""
+        # 无边框模式：只隐藏边框描边，背景照常
+        self._borderless = False
+        # 图标本身的不透明度（0–100，只作用于图片）
+        self._icon_opacity = 100
 
         # 缩放 / 旋转交互状态
         self._mode = "none"  # none / drag / resize / rotate
         self._resize_edge = ""
-        self._resize_px = self._px
+        self._hover_edge = ""                # 悬停中的缩放边框（高亮反馈）
+        # 窗口式缩放：起始外框（全局逻辑坐标）+ 按下点在"未旋转边框坐标系"里的位置
+        self._resize_start = QRect()
+        self._resize_inverse: QTransform | None = None
+        self._resize_origin = QPointF()
+        self._last_preview = (0, 0, 0, 0)
         self._rotation = 0.0
         self._rotate_start_angle = 0.0
         self._rotate_start_rotation = 0.0
@@ -132,25 +178,43 @@ class IconWindow(QWidget):
         self.setMouseTracking(True)
         self.setToolTip(self.label)
         self.resize(self._w, self._h)
+        # 嵌入桌面后由 overlay 注入（见 painting.py）：Qt 拒绝绘制时先恢复 exposed
+        self._expose_recovery: Callable[[], None] | None = None
 
         self._cat_signature = self._signature(cat)
         self.set_icon(self._load_pixmap(cat, icon_cache))
 
     def _refresh(self) -> None:
-        """同步重绘：嵌入 WorkerW 的桌面子窗口里 ``update()`` 的异步重绘会被吞掉。
+        """同步重绘（带自愈）。
 
-        这是"配置已写入但画面不变 / 拖动后图标消失"的统一根因。之前只有
-        ``set_background`` 改成了 ``repaint()``，其余交互刷新仍走 ``update()``。
+        嵌入 WorkerW 的半透明窗口在 Qt 看来并未 exposed，裸调 ``repaint()`` 连
+        paintEvent 都不进——这是"配置写进去了、画面不变 / 拖动后图标消失"的
+        统一根因。每次刷新先自检，必要时由 overlay 恢复 exposed 再重绘。
         """
-        self.repaint()
+        refresh(self, self._expose_recovery)
+
+    def set_expose_recovery(self, callback: Callable[[], None] | None) -> None:
+        """注入 exposed 恢复动作（hide → show → 重新落位）。"""
+        self._expose_recovery = callback
+
+    def interacting(self) -> bool:
+        """是否有进行中的鼠标交互（后台任务此时不得 hide/show，会丢失鼠标捕获）。"""
+        return bool(self._pressed)
 
     # -- 内容 ---------------------------------------------------------------
 
     @staticmethod
-    def _signature(cat) -> tuple[str, str]:
+    def _signature(cat) -> tuple[str, str, int]:
+        """内容指纹：名称 + 图片路径 + 图片文件的修改时间（同一路径重新保存也要刷新）。"""
+        image = str(getattr(cat, "image", "") or "")
+        try:
+            mtime = os.stat(image).st_mtime_ns if image else 0
+        except OSError:
+            mtime = 0
         return (
             str(getattr(cat, "label", "") or getattr(cat, "dir", "") or ""),
-            str(getattr(cat, "image", "") or ""),
+            image,
+            mtime,
         )
 
     def refresh_category(self, cat, icon_cache, px: int) -> None:
@@ -160,18 +224,41 @@ class IconWindow(QWidget):
         self._cat_signature = signature
         self.label = signature[0][:LABEL_MAX_CHARS]
         self.setToolTip(self.label)
+        self._cat = cat
         self.set_icon(self._load_pixmap(cat, icon_cache))
         self._refresh()
 
-    def _load_pixmap(self, cat, icon_cache) -> QPixmap:
+    def _source_px(self) -> int:
+        """向图标缓存要的边长：宽高不同时取较大者，缩小总比放大清晰。"""
+        return max(self._px, self._h_px)
+
+    def _device_scale(self) -> float:
+        """屏幕缩放（125% 屏 = 1.25）；取不到就按 1 处理。"""
         try:
-            pixmap = icon_cache.category_pixmap(cat, self._px)
+            return max(1.0, float(self.devicePixelRatioF() or 1.0))
+        except Exception:  # noqa: BLE001
+            return 1.0
+
+    def _request_px(self) -> int:
+        """向缓存要多少个真实像素：外框边长与「图标大小 × 屏幕缩放」取大者。
+
+        125% 屏上 64 逻辑像素的图要 80 个真实像素才不发糊；外框一般比图标大，
+        所以多数情况 ``_source_px()`` 已经够用，只在图标被撑到接近边框时才需要要更多。
+        """
+        content = int(self._content_px or DEFAULT_ICON_PX)
+        needed = int(round(content * self._device_scale()))
+        return max(self._source_px(), needed)
+
+    def _load_pixmap(self, cat, icon_cache) -> QPixmap:
+        want = self._request_px()
+        try:
+            pixmap = icon_cache.category_pixmap(cat, want)
             if isinstance(pixmap, QPixmap) and not pixmap.isNull():
                 return pixmap
         except Exception as exc:  # noqa: BLE001
             logger.warning("分类图标加载失败 cat=%s: %s", self.cat_id, exc)
         try:
-            pixmap = icon_cache.default_icon(self._px)
+            pixmap = icon_cache.default_icon(want)
             if isinstance(pixmap, QPixmap) and not pixmap.isNull():
                 return pixmap
         except Exception as exc:  # noqa: BLE001
@@ -179,7 +266,9 @@ class IconWindow(QWidget):
         return QPixmap()
 
     def set_icon(self, pixmap: QPixmap) -> None:
-        self._pixmap = pixmap if isinstance(pixmap, QPixmap) and not pixmap.isNull() else QPixmap()
+        # 统一成 dpr=1 的位图：QIcon 在 125% 屏上会给出 dpr=1.25 的图，
+        # 带进绘制就会让图片缩小并贴到框的左上角（"图片歪"的根因）。
+        self._pixmap = normalize_pixmap_dpr(pixmap) if isinstance(pixmap, QPixmap) and not pixmap.isNull() else QPixmap()
         self._refresh()
 
     def set_background(self, style: str, color: QColor | str, opacity: int) -> None:
@@ -190,9 +279,47 @@ class IconWindow(QWidget):
         self._background_opacity = max(0, min(100, int(opacity)))
         if self._background_style == "transparent":
             self._background_opacity = 0
-        # 桌面子窗口在普通 update() 下偶尔不触发重绘；背景设置属于即时反馈，
-        # 直接同步重绘，避免菜单勾选已变化但桌面颜色仍是旧值。
-        self.repaint()
+        # 背景设置属于即时反馈，必须同步重绘；带自愈（见 _refresh）。
+        self._refresh()
+
+    def set_label_color(self, color: str | None) -> None:
+        """图标下方文字颜色；``""`` / None = 自动（按背景亮度）。"""
+        self._label_color = str(color or "").strip()
+        self._refresh()
+
+    def set_label_opacity(self, opacity: int) -> None:
+        """图标下方文字的不透明度（0–100，只作用于文字本身）。"""
+        try:
+            value = int(opacity)
+        except (TypeError, ValueError):
+            value = 100
+        self._label_opacity = max(0, min(100, value))
+        self._refresh()
+
+    def set_border_color(self, color: str | None) -> None:
+        """边框描边颜色；``""`` / None = 自动（玻璃白 / 跟随背景色）。"""
+        self._border_color = str(color or "").strip()
+        self._refresh()
+
+    def set_borderless(self, borderless: bool) -> None:
+        """无边框模式：彻底不画边框描边（鼠标悬停边框也不加亮，只给缩放光标）。"""
+        self._borderless = bool(borderless)
+        self._refresh()
+
+    def clear_hover(self) -> None:
+        """清掉"鼠标贴在边框上"的高亮状态（弹设置浮窗时调用，防高亮卡住）。"""
+        if self._hover_edge:
+            self._hover_edge = ""
+            self._refresh()
+
+    def set_icon_opacity(self, opacity: int) -> None:
+        """图标本身的不透明度（0–100，只作用于图标图片，不动背景）。"""
+        try:
+            value = int(opacity)
+        except (TypeError, ValueError):
+            value = 100
+        self._icon_opacity = max(0, min(100, value))
+        self._refresh()
 
     def configure_shape(
         self,
@@ -216,13 +343,63 @@ class IconWindow(QWidget):
         self._update_mask()
         self._refresh()
 
-    def set_personal(self, size_px: int, rotation: float) -> None:
-        """同步单图标的尺寸与旋转（来自配置，不触发外部写回）。"""
+    def set_personal(self, size_px: int, rotation: float, h_px: int = 0,
+                     pad_px: int = 0, font_px: int = 0, content_px: int = 0) -> None:
+        """同步单图标的尺寸 / 旋转 / 边距 / 字号 / 图标大小（来自配置，不触发外部写回）。"""
         px = int(size_px or 0)
         if MIN_ICON_PX <= px <= MAX_ICON_PX:
             self._px = px
+        height = int(h_px or 0)
+        self._h_px = height if MIN_ICON_PX <= height <= MAX_ICON_PX else self._px
+        self._pad = max(0, int(pad_px or 0))
+        self._font_px = max(0, int(font_px or 0))
+        content = int(content_px or 0)
+        self._content_px = content if MIN_ICON_PX <= content <= MAX_ICON_PX else 0
         self._rotation = float(rotation or 0.0) % 360.0
+        # 图标被拉大后原图分辨率不够会发糊：按新尺寸重新取图（不额外触发重绘）
+        if not self._pixmap.isNull() and self._pixmap.width() < self._request_px():
+            pixmap = self._load_pixmap(self._cat, self._icon_cache)
+            if not pixmap.isNull():
+                self._pixmap = pixmap
         self._refresh()
+
+    def _configured_pad(self) -> int:
+        """配置里的边距（未设置 = 默认值），只由设置决定、与窗口大小无关。"""
+        return self._pad if self._pad > 0 else ICON_PADDING_PX
+
+    def _pad_for(self, width: int, height: int) -> int:
+        """边框内留白：固定默认口径，不随设置变化。
+
+        边框大小只由"鼠标拖边框缩放"决定；图标大小 / 文字大小都不许改变它，
+        否则用户拖一下"图标大小"就会看到边框跟着长大。
+        """
+        limit = max(1, (min(width, height) - 8) // 2)
+        return max(1, min(ICON_PADDING_PX, limit))
+
+    def _label_for(self, width: int, height: int, pad: int) -> int:
+        """文字行高度：固定一行默认高度；字号更大时只在行内裁剪，不撑高边框。"""
+        return min(LABEL_HEIGHT_PX, max(8, height - 2 * pad - 8))
+
+    def _image_area_of(self, width: int, height: int) -> tuple[int, int]:
+        """给定外框尺寸时留给图片的区域大小（宽, 高）。"""
+        pad = self._pad_for(width, height)
+        return (max(0, width - 2 * pad), max(0, height - 2 * pad - self._label_for(width, height, pad)))
+
+    def _pad_px(self) -> int:
+        return self._pad_for(self.width(), self.height())
+
+    def _label_px(self) -> int:
+        return self._label_for(self.width(), self.height(), self._pad_px())
+
+    def _image_area(self) -> tuple[int, int]:
+        """当前窗口里留给图片的区域大小（宽, 高）。"""
+        return self._image_area_of(self.width(), self.height())
+
+    def _size_limits(self) -> tuple[int, int, int, int]:
+        """外框的最小 / 最大宽、高：按默认边距与文字行换算（与设置无关）。"""
+        min_w, min_h = frame_size(MIN_ICON_PX, MIN_ICON_PX)
+        max_w, max_h = frame_size(MAX_ICON_PX, MAX_ICON_PX)
+        return min_w, max_w, min_h, max_h
 
     def set_placement(self, gx: int, gy: int, w: int, h: int) -> None:
         self._base_gx, self._base_gy = int(gx), int(gy)
@@ -230,6 +407,10 @@ class IconWindow(QWidget):
         self._w, self._h = max(1, int(w)), max(1, int(h))
         if self._use_qt_geometry:
             self.setGeometry(QRect(self._base_gx, self._base_gy, self._w, self._h))
+        elif (self.width(), self.height()) != (self._w, self._h):
+            # 嵌入态位置由 Win32 决定，但 Qt 侧尺寸必须同步：
+            # 否则紧随其后的重绘按旧尺寸画，放大后新增区域是空的。
+            self.resize(self._w, self._h)
         self._update_mask()
 
     def set_use_qt_geometry(self, enabled: bool) -> None:
@@ -252,6 +433,93 @@ class IconWindow(QWidget):
     def resizeEvent(self, ev) -> None:  # noqa: N802
         super().resizeEvent(ev)
         self._update_mask()
+
+    # -- 旋转几何 -----------------------------------------------------------
+
+    def _rotation_transform(self) -> QTransform:
+        """单元旋转+收缩变换：绕窗口中心旋转，并收缩到旋转后仍完整在窗口内。
+
+        用户要求"旋转带着边框一起转"：边框路径（mask / 命中 / 绘制共用）、
+        图标与文字全部经过同一变换，作为刚体转动。旋转后矩形包围盒会变大
+        （45° 时对角线最长），按 (|cos|,|sin|) 组合收缩，保证不出窗口、不被
+        邻居槽位切掉。
+        """
+        rotation = float(self._rotation or 0.0)
+        if not rotation:
+            return QTransform()
+        w, h = float(self.width()), float(self.height())
+        if w < 2 or h < 2:
+            return QTransform()
+        rad = math.radians(rotation)
+        c, s = abs(math.cos(rad)), abs(math.sin(rad))
+        fit = min(
+            1.0,
+            w / max(1.0, w * c + h * s),
+            h / max(1.0, w * s + h * c),
+        )
+        cx, cy = w / 2.0, h / 2.0
+        return (QTransform().translate(cx, cy).rotate(rotation)
+                .scale(fit, fit).translate(-cx, -cy))
+
+    def _map_to_local(self, pos: QPoint) -> QPoint:
+        """把鼠标坐标逆变换回"未旋转"的单元坐标系（边框命中测试用）。"""
+        transform = self._rotation_transform()
+        if transform.isIdentity():
+            return pos
+        mapped = transform.inverted()[0].map(QPointF(pos))
+        return QPoint(int(round(mapped.x())), int(round(mapped.y())))
+
+    # -- 窗口式缩放 ---------------------------------------------------------
+
+    def _to_frame_space(self, global_pos: QPoint) -> QPointF:
+        """全局鼠标坐标 → 未旋转边框坐标系。
+
+        必须用全局坐标：拖左边框时窗口左边会跟着鼠标走，鼠标相对窗口的坐标
+        几乎不变，用相对坐标窗口就长不大。变换与原点都固定为按下那一刻的值，
+        所以这个坐标与鼠标的屏幕位移一一对应（旋转过的图标同样成立）。
+        """
+        point = QPointF(global_pos) - QPointF(self._resize_start.x(), self._resize_start.y())
+        if self._resize_inverse is None:
+            return point
+        return self._resize_inverse.map(point)
+
+    def _resize_hint(self) -> str:
+        width, height = self._image_area()
+        return resize_hint_text(width, height)
+
+    def _resized_rect(self, edge: str, dx: float, dy: float) -> QRect:
+        """从起始外框出发，按鼠标位移得到新的外框矩形。
+
+        拖左边框 → 左边随鼠标移动、右边不动；拖上边框 → 上边动、下边不动；
+        四个角 → 两条边一起动。宽、高各自限制在 MIN–MAX（图标区口径），
+        到限后不再继续，且始终是对侧边不动。
+        """
+        start = self._resize_start
+        x1, y1 = float(start.x()), float(start.y())
+        x2, y2 = x1 + start.width(), y1 + start.height()
+        drag_left = edge in ("l", "tl", "bl")
+        drag_right = edge in ("r", "tr", "br")
+        drag_top = edge in ("t", "tl", "tr")
+        drag_bottom = edge in ("b", "bl", "br")
+        if drag_left:
+            x1 += dx
+        if drag_right:
+            x2 += dx
+        if drag_top:
+            y1 += dy
+        if drag_bottom:
+            y2 += dy
+        min_w, max_w, min_h, max_h = self._size_limits()
+        if x2 - x1 < min_w:
+            x1, x2 = (x2 - min_w, x2) if drag_left else (x1, x1 + min_w)
+        elif x2 - x1 > max_w:
+            x1, x2 = (x2 - max_w, x2) if drag_left else (x1, x1 + max_w)
+        if y2 - y1 < min_h:
+            y1, y2 = (y2 - min_h, y2) if drag_top else (y1, y1 + min_h)
+        elif y2 - y1 > max_h:
+            y1, y2 = (y2 - max_h, y2) if drag_top else (y1, y1 + max_h)
+        left, top = round(x1), round(y1)
+        return QRect(left, top, max(1, round(x2) - left), max(1, round(y2) - top))
 
     # -- 鼠标 ---------------------------------------------------------------
 
@@ -278,7 +546,12 @@ class IconWindow(QWidget):
         return QPoint(ev.globalPos().x(), ev.globalPos().y())
 
     def _edge_at(self, pos: QPoint) -> str:
-        """鼠标距边框多近时进入缩放态；返回 tl/tr/bl/br/l/r/t/b 或空串。"""
+        """鼠标距边框多近时进入缩放态；返回 tl/tr/bl/br/l/r/t/b 或空串。
+
+        旋转后边框位置随单元一起转：先把 pos 逆变换回未旋转坐标系再测，
+        否则旋转过的图标永远摸不到缩放边框。
+        """
+        pos = self._map_to_local(pos)
         rect = self.rect()
         margin = max(2, min(RESIZE_MARGIN_PX, min(rect.width(), rect.height()) // 4))
         left = pos.x() <= margin
@@ -337,9 +610,15 @@ class IconWindow(QWidget):
             elif edge and self._draggable:
                 self._mode = "resize"
                 self._resize_edge = edge
-                self._resize_px = self._px
+                # 窗口式缩放：记下起始外框，并把鼠标位移换算到"未旋转的边框坐标系"
+                self._resize_start = QRect(self._base_gx, self._base_gy, self.width(), self.height())
+                transform = self._rotation_transform()
+                self._resize_inverse = None if transform.isIdentity() else transform.inverted()[0]
+                self._resize_origin = self._to_frame_space(self._press_global)
+                self._last_preview = (self._resize_start.x(), self._resize_start.y(),
+                                      self._resize_start.width(), self._resize_start.height())
                 # 缩放一开始就在醒目位置提示旋转快捷键。
-                self.operation_hint.emit(ROTATION_HINT, self._press_global)
+                self.operation_hint.emit(self._resize_hint(), self._press_global)
             else:
                 self._mode = "drag"
                 self._dragging = False
@@ -348,7 +627,12 @@ class IconWindow(QWidget):
 
     def mouseMoveEvent(self, ev) -> None:  # noqa: N802
         if not self._pressed:
-            self.setCursor(self._edge_cursor(self._edge_at(self._mouse_pos(ev))))
+            edge = self._edge_at(self._mouse_pos(ev)) if self._draggable else ""
+            self.setCursor(self._edge_cursor(edge))
+            # 鼠标贴近边框 → 边框高亮，明确提示"这里可以缩放"
+            if edge != self._hover_edge:
+                self._hover_edge = edge
+                self._refresh()
             ev.accept()
             return
         now = self._mouse_global(ev)
@@ -362,22 +646,22 @@ class IconWindow(QWidget):
             self._rotation = (self._rotate_start_rotation + delta) % 360.0
             self._refresh()
         elif self._mode == "resize":
-            edge = self._resize_edge
-            if edge in ("l", "r"):
-                delta = dx if edge == "r" else -dx
-            elif edge in ("t", "b"):
-                delta = dy if edge == "b" else -dy
-            else:
-                raw = dx if abs(dx) >= abs(dy) else dy
-                sign = 1 if edge in ("br", "tr", "r", "b") else -1
-                delta = raw * sign
-            px = max(MIN_ICON_PX, min(MAX_ICON_PX, self._resize_px + delta))
-            self._px = int(px)
-            nw, nh = icon_size(self._px)
-            if self._geometry_callback is not None:
-                self._geometry_callback(self.cat_id, self._base_gx, self._base_gy, nw, nh)
-            # 缩放预览必须同步重绘，否则嵌入子窗口里看不到实时变化。
-            self._refresh()
+            # 像普通窗口一样：左右边只改宽、上下边只改高、四个角两者都改，
+            # 不按比例；被拖动的那条边跟着鼠标走，对侧边保持不动。
+            frame = self._to_frame_space(now)
+            rect = self._resized_rect(
+                self._resize_edge,
+                frame.x() - self._resize_origin.x(),
+                frame.y() - self._resize_origin.y(),
+            )
+            preview = (rect.x(), rect.y(), rect.width(), rect.height())
+            if preview != self._last_preview:
+                self._last_preview = preview
+                if self._geometry_callback is not None:
+                    self._geometry_callback(self.cat_id, *preview)
+                # 缩放预览必须同步重绘，否则嵌入子窗口里看不到实时变化。
+                self._refresh()
+                self.operation_hint.emit(resize_hint_text(*self._image_area_of(rect.width(), rect.height())), now)
         elif self._mode == "drag" and self._draggable:
             if not self._dragging and (abs(dx) > DRAG_THRESHOLD or abs(dy) > DRAG_THRESHOLD):
                 self._dragging = True
@@ -393,7 +677,10 @@ class IconWindow(QWidget):
     def mouseReleaseEvent(self, ev) -> None:  # noqa: N802
         if ev.button() == Qt.MouseButton.LeftButton and self._pressed:
             if self._mode == "resize":
-                self.resize_finished.emit(self.cat_id, int(self._px))
+                # 以最后计算出的预览外框为准（不依赖回调是否已把几何应用上去）
+                width, height = self._image_area_of(self._last_preview[2], self._last_preview[3])
+                self.resize_finished.emit(self.cat_id, int(width))
+                self.size_changed.emit(self.cat_id, int(width), int(height))
                 self.operation_hint.emit("", QPoint(0, 0))
             elif self._mode == "rotate":
                 self.rotate_finished.emit(self.cat_id, float(self._rotation))
@@ -414,38 +701,82 @@ class IconWindow(QWidget):
         self.context_menu_requested.emit(self.cat_id, pos)
         ev.accept()
 
+    def anchor_global_rect(self) -> QRect:
+        """本图标在屏幕上的矩形（逻辑坐标）；右键设置浮窗据此避开它。"""
+        try:
+            return QRect(self.mapToGlobal(QPoint(0, 0)), self.size())
+        except Exception:  # pragma: no cover - 窗口已销毁时无需锚点
+            return QRect()
+
+    def leaveEvent(self, ev) -> None:  # noqa: N802
+        super().leaveEvent(ev)
+        if self._hover_edge:
+            self._hover_edge = ""
+            self._refresh()
+
     # -- 绘制 ---------------------------------------------------------------
 
-    def _sector_points(self) -> list[QPointF]:
+    def _sector_points(self, inset: float = 0.0) -> list[QPointF]:
         start, end = self._angle - self._span / 2.0, self._angle + self._span / 2.0
+        outer = self._outer_radius - inset
+        inner = self._inner_radius + inset
+        if outer <= inner + 1.0:  # 环太窄，缩不进去就按原几何描边
+            outer, inner = self._outer_radius, self._inner_radius
         steps = 24
         points: list[QPointF] = []
         for i in range(steps + 1):
             a = start + (end - start) * i / steps
             points.append(QPointF(
-                self._shape_cx + self._outer_radius * math.cos(a),
-                self._shape_cy + self._outer_radius * math.sin(a),
+                self._shape_cx + outer * math.cos(a),
+                self._shape_cy + outer * math.sin(a),
             ))
         for i in range(steps, -1, -1):
             a = start + (end - start) * i / steps
             points.append(QPointF(
-                self._shape_cx + self._inner_radius * math.cos(a),
-                self._shape_cy + self._inner_radius * math.sin(a),
+                self._shape_cx + inner * math.cos(a),
+                self._shape_cy + inner * math.sin(a),
             ))
         return points
 
-    def _shape_path(self) -> QPainterPath:
+    def _base_shape_path(self, inset: float = 0.0) -> QPainterPath:
+        """未旋转的边框路径（绘制内容裁剪用；与 _shape_path 同一几何）。
+
+        ``inset`` 只给描边用：路径向内缩，线宽才不会被窗口边界 / 遮罩切掉。
+        """
         rect = self.rect()
         if self._shape == "ring_sector" and self._outer_radius > 0:
-            return _rounded_polygon(self._sector_points(), max(3.0, min(10.0, rect.width() / 40.0)))
+            return _rounded_polygon(
+                self._sector_points(inset), max(3.0, min(10.0, rect.width() / 40.0))
+            )
         if self._shape == "center" and self._outer_radius > 0:
             path = QPainterPath()
-            r = self._outer_radius
+            r = max(0.5, self._outer_radius - inset)
             path.addEllipse(QPointF(self._shape_cx, self._shape_cy), r, r)
             return path
         radius = max(1.0, min(RADIUS, rect.width() / 4.0, rect.height() / 4.0))
         path = QPainterPath()
-        path.addRoundedRect(rect.adjusted(1, 1, -1, -1), radius, radius)
+        inner = rect.adjusted(1, 1, -1, -1)
+        if inset > 0:
+            inner = inner.adjusted(inset, inset, -inset, -inset)
+            if inner.width() < 1 or inner.height() < 1:
+                inner = rect.adjusted(1, 1, -1, -1)
+        path.addRoundedRect(inner, radius, radius)
+        return path
+
+    def _stroke_path(self, inset: float) -> QPainterPath:
+        """描边用路径：向内缩后套上同一旋转，整条线都落在遮罩内。"""
+        path = self._base_shape_path(inset)
+        transform = self._rotation_transform()
+        if not transform.isIdentity():
+            path = transform.map(path)
+        return path
+
+    def _shape_path(self) -> QPainterPath:
+        path = self._base_shape_path()
+        # 边框与内容作为刚体一起旋转（含收缩），mask / 命中 / 绘制共用。
+        transform = self._rotation_transform()
+        if not transform.isIdentity():
+            path = transform.map(path)
         return path
 
     def _update_mask(self) -> None:
@@ -491,11 +822,17 @@ class IconWindow(QWidget):
             label = QRect(int(lx - label_w / 2), int(ly - label_h / 2), label_w, label_h)
             label = label.intersected(rect)
             return icon, label
-        pad = max(1, min(ICON_PADDING_PX, min(rect.width(), rect.height()) // 8))
-        label_h = min(LABEL_HEIGHT_PX, max(10, rect.height() // 3))
-        icon = QRect(pad, pad, max(0, rect.width() - 2 * pad),
-                     max(0, rect.height() - label_h - 2 * pad))
-        label = QRect(pad, rect.height() - label_h - pad,
+        # 图标与边框的距离、文字行高度都可以逐图标调整（未设置 = 默认值）
+        pad = self._pad_px()
+        label_h = self._label_px()
+        # 图片永远居中在外框里（水平 + 垂直都是边框正中）：拖边框放大缩小时只动边框，
+        # 图片相对边框的位置一丝不变。旧实现把图片居中在"边框减去文字行"的那块区域里，
+        # 图始终比边框中心高 11px 左右，圆形图标看着就是"偏上、不正"。
+        side = int(self._content_px or DEFAULT_ICON_PX)
+        icon = QRect(0, 0, side, side)
+        icon.moveCenter(rect.center())
+        # 文字贴边框底边排，尽量不压到居中的图片
+        label = QRect(pad, max(0, rect.height() - label_h),
                       max(0, rect.width() - 2 * pad), label_h)
         return icon, label
 
@@ -526,41 +863,83 @@ class IconWindow(QWidget):
         border = QColor(255, 255, 255, 150) if self._background_style == "glass" else QColor(self._background_color)
         if self._background_style != "glass":
             border.setAlpha(180)
-        painter.setPen(border)
-        painter.drawPath(path)
+        # 背景全透明时只剩这一圈线，透明度不够会淡到发虚、看着"边框不完整"
+        transparent_bg = self._background_style == "transparent"
+        if transparent_bg:
+            border.setAlpha(max(border.alpha(), TRANSPARENT_BORDER_ALPHA))
+        # 自定义边框颜色：只换色相，透明度仍按背景样式走（透明底要够实）
+        if self._border_color:
+            custom_border = QColor(self._border_color)
+            if custom_border.isValid():
+                custom_border.setAlpha(border.alpha())
+                border = custom_border
+        # 无边框模式优先级最高：任何状态（包括鼠标贴在边框上的高亮）都不描边，
+        # 可缩放只靠光标变成箭头提示——用户口径是"打开就完全看不到边框"。
+        hover = bool(self._hover_edge) and self._draggable and not transparent_bg
+        if self._borderless:
+            pass
+        elif hover:
+            # 鼠标贴在缩放边框上：加亮加粗，和缩放箭头光标一起给出反馈
+            border = QColor(255, 255, 255, 235)
+            pen = QPen(border)
+            pen.setWidthF(HOVER_BORDER_WIDTH_PX)
+            painter.setPen(pen)
+            painter.drawPath(self._stroke_path(HOVER_BORDER_WIDTH_PX / 2.0))
+        else:
+            width = BORDER_WIDTH_PX if transparent_bg else 1.0
+            pen = QPen(border)
+            pen.setWidthF(width)
+            painter.setPen(pen)
+            # 描边路径向内缩半个线宽：否则一半线宽被窗口边界/遮罩切掉，线条残缺
+            painter.drawPath(self._stroke_path(width / 2.0))
 
         icon_area, label_rect = self._content_rects()
         bg = self._background_color
         luminance = (0.299 * bg.red() + 0.587 * bg.green() + 0.114 * bg.blue()) / 255.0
         text_color = QColor(32, 38, 48) if luminance > 0.62 else QColor(245, 247, 250)
+        if self._label_color:
+            custom = QColor(self._label_color)
+            if custom.isValid():
+                text_color = custom
+        # 图标与文字在边框的同一旋转/收缩变换里绘制——整体作为刚体旋转。
         painter.save()
-        # 背景和边框按形状绘制，但应用图标本身不再按路径裁剪，保证图标完整。
+        transform = self._rotation_transform()
+        if not transform.isIdentity():
+            painter.setTransform(transform, combine=True)
+        # 图标可以被"图标大小"放大到比边框还大：超出边框的部分直接裁掉，
+        # 边框尺寸不受影响（裁剪路径与边框同一几何、同一旋转）。
+        painter.setClipPath(self._base_shape_path())
         if not self._pixmap.isNull() and icon_area.width() > 0 and icon_area.height() > 0:
-            source = self._pixmap
-            if self._rotation:
-                source = source.transformed(
-                    QTransform().rotate(self._rotation),
-                    Qt.TransformationMode.SmoothTransformation,
-                )
-            target = source.scaled(
-                icon_area.width(), icon_area.height(),
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-            ix = icon_area.x() + (icon_area.width() - target.width()) // 2
-            iy = icon_area.y() + (icon_area.height() - target.height()) // 2
-            painter.drawPixmap(ix, iy, target)
+            # 内容盒子固定为"图标大小"那一格正方形（居中于图标区），与边框无关：
+            # 拖边框放大缩小只动边框，图标本体尺寸不变，装不下就被上面的裁剪切掉。
+            side = int(self._content_px or DEFAULT_ICON_PX)
+            box = QRect(0, 0, side, side)
+            box.moveCenter(icon_area.center())
+            # 按屏幕 dpr 备足物理像素再画，否则 125% / 150% 屏上等于用小图放大（发糊）
+            target, pos = centered_pixmap(self._pixmap, box, self.devicePixelRatioF())
+            if self._icon_opacity < 100:
+                painter.setOpacity(max(0.0, self._icon_opacity / 100.0))
+            painter.drawPixmap(pos, target)
+            painter.setOpacity(1.0)
         elif icon_area.width() > 0 and icon_area.height() > 0:
             painter.setPen(text_color)
             painter.drawText(icon_area, Qt.AlignmentFlag.AlignCenter, "?")
 
-        metrics = QFontMetrics(painter.font())
-        text = metrics.elidedText(self.label, Qt.TextElideMode.ElideRight, label_rect.width())
+        if self._font_px > 0:
+            font = painter.font()
+            font.setPixelSize(self._font_px)
+            painter.setFont(font)
+        # 文字只按自己的字号画，不缩放也不省略：边框装不下的部分直接裁掉。
+        painter.setClipRect(label_rect)
         painter.setPen(text_color)
+        # 文字不透明度：只作用于文字，不动图标与背景
+        if self._label_opacity < 100:
+            painter.setOpacity(max(0.0, self._label_opacity / 100.0))
         painter.drawText(
             label_rect,
             Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
-            text,
+            self.label,
         )
+        painter.setOpacity(1.0)
         painter.restore()
         painter.end()

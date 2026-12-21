@@ -10,6 +10,11 @@ v1.2 变更：
 v1.4 变更（入口改为 SAO Utils 2 的 HUD 图标）：
 - 桌面不再有我们的图标，新增「打开启动器目录（供 SAO 引用）」：
   SAO 的 "Change Action" 要从这里挑 ``启动-<分类>.lnk``。
+
+v1.8 变更（分享给别人的第一上手步骤）：
+- 托盘原来的「新建分类」只输入名字、在数据根下建同名空文件夹，对新人来说
+  "建完还是空的、也没法指向自己的文件夹"；改成「新建图标指向路径…」：
+  先浏览已有文件夹，确定即登记成图标并指向它（``TRAY_ACTION_NEW_ICON``）。
 """
 
 from __future__ import annotations
@@ -29,7 +34,8 @@ CAT_ACTION_HIDE = "hide"      # 隐藏 = 删除快捷方式
 CAT_ACTION_SHOW = "show"      # 显示 = 重新创建快捷方式
 
 # 托盘菜单全局动作键
-TRAY_ACTION_NEW_CATEGORY = "new_category"
+TRAY_ACTION_NEW_ICON = "new_icon"              # 浏览文件夹 → 新建指向它的图标
+TRAY_ACTION_NEW_CATEGORY = "new_category"      # 旧口径：只输名字、建空文件夹（保留兼容）
 TRAY_ACTION_OPEN_DATA_DIR = "open_data_dir"
 TRAY_ACTION_OPEN_LAUNCHERS = "open_launchers"
 TRAY_ACTION_ABOUT = "about"
@@ -42,6 +48,7 @@ __all__ = [
     "CAT_ACTION_SETTINGS",
     "CAT_ACTION_HIDE",
     "CAT_ACTION_SHOW",
+    "TRAY_ACTION_NEW_ICON",
     "TRAY_ACTION_NEW_CATEGORY",
     "TRAY_ACTION_OPEN_DATA_DIR",
     "TRAY_ACTION_OPEN_LAUNCHERS",
@@ -72,7 +79,7 @@ def build_category_menu(parent, dispatch: Dispatch, cat_id: str,
 
 def build_tray_menu(parent, dispatch: Dispatch,
                     categories: Iterable = ()) -> QMenu:
-    """托盘菜单：每个分类一个子菜单 + 全局项（新建分类/打开数据目录/退出）。
+    """托盘菜单：每个分类一个子菜单 + 全局项（新建图标指向/打开目录/退出）。
 
     Args:
         categories: 可迭代的分类配置对象（需要 .id / .label / .visible）。
@@ -89,7 +96,7 @@ def build_tray_menu(parent, dispatch: Dispatch,
         ))
     if cats:
         menu.addSeparator()
-    menu.addAction("新建分类", lambda: dispatch(TRAY_ACTION_NEW_CATEGORY, None))
+    menu.addAction("新建图标指向路径…", lambda: dispatch(TRAY_ACTION_NEW_ICON, None))
     menu.addAction("打开数据目录", lambda: dispatch(TRAY_ACTION_OPEN_DATA_DIR, None))
     menu.addAction("打开启动器目录（供 SAO 引用）",
                    lambda: dispatch(TRAY_ACTION_OPEN_LAUNCHERS, None))

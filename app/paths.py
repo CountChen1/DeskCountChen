@@ -16,8 +16,8 @@ v1.6 部署态（PyInstaller frozen）：
 
 - 源码运行态行为**完全不变**（``%USERPROFILE%\\DeskCountChen``）；
 - frozen（onedir 打包）态：``APP_DIR = <部署根>\\data``。部署根 = exe 所在目录
-  的上一级（``E:\\desktopbox\\DeskCountChen\\DeskCountChen.exe`` → ``E:\\desktopbox\\data``），
-  即"程序与数据放一起、整个 E:\\desktopbox 目录拷走即分享"；
+  的上一级（``D:\\DeskCountChen\\DeskCountChen\\DeskCountChen.exe`` → ``D:\\DeskCountChen\\data``），
+  即"程序与数据放一起、整个 D:\\DeskCountChen 目录拷走即分享"；
 - 环境变量 ``DESKCOUNTCHEN_HOME``（仅在 frozen 态生效）指向完整的程序私有目录，
   设置后**优先于**上述默认值——这是换盘 / 多实例场景的逃生门。
 
@@ -94,7 +94,7 @@ def _default_app_dir() -> Path:
 # （**永不随数据根漂移**）
 APP_DIR: Path = _default_app_dir()
 
-# 分类数据根：默认 = APP_DIR；可由 set_data_root() 改写（例如 E:\快捷方式SAO）
+# 分类数据根：默认 = APP_DIR；可由 set_data_root() 改写（例如 D:\IconData）
 DATA_ROOT: Path = APP_DIR
 
 # 全局配置文件（永远在 APP_DIR 内）

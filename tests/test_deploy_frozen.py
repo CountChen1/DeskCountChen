@@ -29,8 +29,8 @@ class ResolveAppDirTests(unittest.TestCase):
     """APP_DIR 解析规则（纯函数，不碰真实环境变量）。"""
 
     def test_source_mode_uses_userprofile(self) -> None:
-        out = paths.resolve_app_dir(False, "whatever/python.exe", userprofile=r"C:\Users\Z")
-        self.assertEqual(out, Path(r"C:\Users\Z") / "DeskCountChen")
+        out = paths.resolve_app_dir(False, "whatever/python.exe", userprofile=r"C:\Users\user")
+        self.assertEqual(out, Path(r"C:\Users\user") / "DeskCountChen")
 
     def test_source_mode_home_fallback(self) -> None:
         out = paths.resolve_app_dir(False, "whatever/python.exe", userprofile=None)
@@ -38,22 +38,22 @@ class ResolveAppDirTests(unittest.TestCase):
         self.assertTrue(out.is_absolute())
 
     def test_frozen_default_is_deploy_root_data(self) -> None:
-        """E:\\desktopbox\\DeskCountChen\\DeskCountChen.exe → E:\\desktopbox\\data。"""
+        """D:\\DeskCountChen\\DeskCountChen\\DeskCountChen.exe → D:\\DeskCountChen\\data。"""
         out = paths.resolve_app_dir(
-            True, r"E:\desktopbox\DeskCountChen\DeskCountChen.exe", desktopbox_home=None)
-        self.assertEqual(out, Path(r"E:\desktopbox\DeskCountChen").parent / "data")
-        self.assertEqual(out, Path(r"E:\desktopbox") / "data")
+            True, r"D:\DeskCountChen\DeskCountChen\DeskCountChen.exe", desktopbox_home=None)
+        self.assertEqual(out, Path(r"D:\DeskCountChen\DeskCountChen").parent / "data")
+        self.assertEqual(out, Path(r"D:\DeskCountChen") / "data")
 
     def test_frozen_env_var_wins(self) -> None:
         out = paths.resolve_app_dir(
-            True, r"E:\desktopbox\DeskCountChen\DeskCountChen.exe",
+            True, r"D:\DeskCountChen\DeskCountChen\DeskCountChen.exe",
             desktopbox_home=r"D:\ anywhere\DeskCountChenHome")
         self.assertEqual(out, Path(r"D:\ anywhere\DeskCountChenHome"))
 
     def test_frozen_blank_env_ignored(self) -> None:
         out = paths.resolve_app_dir(
-            True, r"E:\desktopbox\DeskCountChen\DeskCountChen.exe", desktopbox_home="   ")
-        self.assertEqual(out, Path(r"E:\desktopbox") / "data")
+            True, r"D:\DeskCountChen\DeskCountChen\DeskCountChen.exe", desktopbox_home="   ")
+        self.assertEqual(out, Path(r"D:\DeskCountChen") / "data")
 
     def test_frozen_deep_exe_still_parent_parent(self) -> None:
         """exe 被放进深层目录（如 .venv\\Scripts\\）时兜底 parent.parent，
@@ -70,7 +70,7 @@ class _StubIcons:
 class FrozenShortcutTargetTests(unittest.TestCase):
     """frozen 态 .lnk 目标 = 产品 exe（DeskCountChen.exe）+ --open 参数。"""
 
-    FROZEN_EXE = Path(r"E:\desktopbox\DeskCountChen\DeskCountChen.exe")
+    FROZEN_EXE = Path(r"D:\DeskCountChen\DeskCountChen\DeskCountChen.exe")
 
     def _manager(self, tmp: Path) -> DesktopShortcutManager:
         return DesktopShortcutManager(

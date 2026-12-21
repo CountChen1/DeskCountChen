@@ -31,7 +31,7 @@ SAO Utils 2 的 HUD 图标（用户单击）
    %USERPROFILE%\DesktopBox\.launchers\启动-<分类名>.lnk
    ```
 
-   实际完整路径示例（本机）：`C:\Users\Z\DesktopBox\.launchers\启动-游戏加速.lnk`
+   实际完整路径示例（本机）：`C:\Users\user\DesktopBox\.launchers\启动-游戏加速.lnk`
 4. 图标建议直接用 SAO 自己的图标设置（DesktopBox 生成的是面板启动图标，
    HUD 上好不好看见仁见智）；
 5. 保存。**单击该 HUD 图标 → 面板弹出**。
@@ -89,7 +89,7 @@ v1.4 支持把分类数据根搬出 `%USERPROFILE%`：
 // %USERPROFILE%\DesktopBox\.config.json
 {
   "app": {
-    "data_root": "E:\\快捷方式SAO",              // 分类数据根；"" = 默认 DesktopBox 目录
+    "data_root": "D:\\IconData",              // 分类数据根；"" = 默认 DesktopBox 目录
     "category_exclude": ["快捷方式", "桌面", "z全部"],  // 自动登记时要跳过的目录名
     "shortcut_mode": "launcher",                 // launcher = 私有启动器（默认）| desktop = 写真实桌面
     "strip_extensions": true,                    // 面板内名称去扩展名（任意文件，v1.4.1 起）
@@ -115,18 +115,18 @@ v1.4 支持把分类数据根搬出 `%USERPROFILE%`：
 改动前的完整备份在：
 
 ```
-E:\快捷方式SAO_备份_20261112-1900\        （约 3.9 GB，1136 个文件）
+D:\IconData_备份_20261112-1900\        （约 3.9 GB，1136 个文件）
 ```
 
 恢复步骤（摘自该目录的 `恢复说明.md`，以那份为准）：
 
 1. 托盘右键 →「退出」，退出 DesktopBox；
-2. 把当前的 `E:\快捷方式SAO\` 改名为 `E:\快捷方式SAO_新`（不要直接删，留证据）；
-3. 把 `E:\快捷方式SAO_备份_20261112-1900\` **整体改名**为 `E:\快捷方式SAO\`；
+2. 把当前的 `D:\IconData\` 改名为 `D:\IconData_新`（不要直接删，留证据）；
+3. 把 `D:\IconData_备份_20261112-1900\` **整体改名**为 `D:\IconData\`；
 4. 想连 DesktopBox 旧设置一起回退：把
-   `_DesktopBox_原始状态\.config.json` 复制回 `C:\Users\Z\DesktopBox\.config.json`；
+   `_DesktopBox_原始状态\.config.json` 复制回 `C:\Users\user\DesktopBox\.config.json`；
 5. 想恢复旧的桌面图标：把 `_DesktopBox_原始状态\桌面快捷方式_已移出\常用.lnk`
-   复制回 `C:\Users\Z\Desktop\`。
+   复制回 `C:\Users\user\Desktop\`。
 
 > DesktopBox 在分类目录里只新增一个隐藏文件 `.order.json`（记录图标顺序），
 > 不会修改 / 移动 / 重命名任何原有文件。想恢复"按名称排序"，删掉它即可。
@@ -144,10 +144,10 @@ E:\快捷方式SAO_备份_20261112-1900\        （约 3.9 GB，1136 个文件�
 | `%USERPROFILE%\DesktopBox\.launchers\启动-*.lnk` | 新建 / 重建 / 删除（都是自己生成的） |
 | `%USERPROFILE%\DesktopBox\.icons\` | ICO 缓存与同步指纹 |
 | `%USERPROFILE%\DesktopBox\.logs\` | 日志（含 crash.log） |
-| `E:\快捷方式SAO\<分类>\` | **只读目录名**用于登记；写入仅限 `.order.json`（拖拽排序时） |
-| `E:\快捷方式SAO\<分类>\.order.json` | 拖拽排序记录（原子写、隐藏属性） |
+| `D:\IconData\<分类>\` | **只读目录名**用于登记；写入仅限 `.order.json`（拖拽排序时） |
+| `D:\IconData\<分类>\.order.json` | 拖拽排序记录（原子写、隐藏属性） |
 | 桌面上指向本项目的旧 `.lnk` | 迁移时清理，**删除前必须验证 target 是 python(w).exe 且参数含 `--open`** |
 | 桌面上其它任何文件 | **不动** |
 
 迁移脚本 `tools/migrate_to_sao.py` 只写 `%USERPROFILE%\DesktopBox` 下的东西，
-不会往 `E:\快捷方式SAO` 写任何文件（连 `.order.json` 都不写）。
+不会往 `D:\IconData` 写任何文件（连 `.order.json` 都不写）。

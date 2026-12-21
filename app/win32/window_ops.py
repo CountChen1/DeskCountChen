@@ -15,7 +15,12 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import os
+import sys
+import time
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Iterator, Mapping
 
 from app import brand
 from app.win32 import consts
@@ -27,6 +32,8 @@ __all__ = [
     "clear_file_hidden",
     "logical_name_cmp",
     "shell_open",
+    "bundle_root",
+    "child_env_overrides",
     "acquire_single_instance_mutex",
     "set_app_user_model_id",
     "release_single_instance_mutex",
@@ -38,6 +45,11 @@ _mutex_handle = None
 
 # 单实例互斥量名称（Local 命名空间 = 每个登录会话一份）
 MUTEX_NAME = "Local\\DeskCountChen.SingleInstance.Mutex"
+
+# 打包态下 PyInstaller 运行时目录（_internal）的缓存；源码运行恒为 None
+_BUNDLE_ROOT: Path | None = None
+# 这些变量里落在 _internal 下的条目不能传给被启动的程序（其余条目原样保留）
+_SCRUBBED_PATH_VARS = ("PATH", "QT_PLUGIN_PATH", "QML2_IMPORT_PATH")
 
 
 def set_file_hidden(path: Path) -> None:
@@ -76,14 +88,104 @@ def logical_name_cmp(a, b) -> int:
         return (sa > sb) - (sa < sb)
 
 
+def bundle_root() -> Path | None:
+    """打包态下 PyInstaller 运行时目录（``sys._MEIPASS``，即 _internal）；源码运行返回 None。"""
+    global _BUNDLE_ROOT
+    if not getattr(sys, "frozen", False):
+        return None
+    if _BUNDLE_ROOT is None:
+        try:
+            _BUNDLE_ROOT = Path(sys._MEIPASS).resolve()
+        except (AttributeError, OSError, TypeError):
+            return None
+    return _BUNDLE_ROOT
+
+
+def _is_under(candidate: str, root: Path) -> bool:
+    try:
+        Path(candidate).resolve().relative_to(root)
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return True
+
+
+def child_env_overrides(env: Mapping[str, str], root: Path | str | None) -> dict[str, str | None]:
+    """为了让被启动的程序拿到"干净"的环境，需要临时改写 / 移除的环境变量（None = 移除）。
+
+    真机实测（2026-12-20）：从面板启动的程序会原样继承本进程的环境，而打包态的
+    PyInstaller / PySide6 往里塞了几样只对本程序有意义的东西——
+
+    - ``PATH`` 多出 ``_internal`` 与 ``_internal\\PySide6``：被启动的程序可能加载到
+      本目录里的运行库（当天 ZCode.exe 就加载了 ``_internal\\VCRUNTIME140.dll``，
+      只要它还在运行，本程序就更新不了）；
+    - ``QT_PLUGIN_PATH`` / ``QML2_IMPORT_PATH`` 指向本程序的 Qt 插件目录：别的 Qt
+      程序会去加载这里的插件；
+    - ``_PYI_*``：另一个 PyInstaller 打包的程序会把本程序误认成自己的父进程，
+      拿本程序的 exe 当自己的归档去打开。
+
+    ``env`` 是当前环境的快照，``root`` 是运行时目录（源码运行传 None：此时只清
+    ``_PYI_*``）。
+    """
+    overrides: dict[str, str | None] = {}
+    for key in env:
+        if key.upper().startswith("_PYI_"):
+            overrides[key] = None
+    if root is None:
+        return overrides
+    try:
+        root_path = Path(root).resolve()
+    except (OSError, RuntimeError):
+        return overrides
+    lookup = {key.upper(): key for key in env}  # os.environ 的键不区分大小写
+    for name in _SCRUBBED_PATH_VARS:
+        key = lookup.get(name)
+        raw = env.get(key) if key is not None else None
+        if not raw:
+            continue
+        parts = [part for part in raw.split(os.pathsep) if part]
+        kept = [part for part in parts if not _is_under(part, root_path)]
+        if len(kept) != len(parts):
+            overrides[key] = os.pathsep.join(kept) if kept else None
+    return overrides
+
+
+@contextmanager
+def _scrubbed_environment() -> Iterator[None]:
+    """在 with 块内把本进程环境改写成对子进程安全的版本，退出时原样恢复。"""
+    overrides = child_env_overrides(os.environ, bundle_root())
+    if not overrides:
+        yield
+        return
+    saved = {key: os.environ.get(key) for key in overrides}
+    try:
+        for key, value in overrides.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        yield
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
 def shell_open(path) -> bool:
     """把路径交给系统 Shell 打开（os.startfile 同款语义）。
 
     - 不预检目标是否存在；
     - 失效快捷方式由 Shell 弹出 Windows 原生"找不到程序"对话框；
-    - 仅把结果写入日志并返回布尔值，不吞错、不弹自有提示框。
+    - 仅把结果写入日志并返回布尔值，不吞错、不弹自有提示框；
+    - 调用期间清掉本进程环境里不该外泄的项（见 :func:`child_env_overrides`），
+      被启动的程序拿到的是用户原本的环境。
     """
-    ret = consts._ShellExecuteW(None, "open", str(path), None, None, consts.SW_SHOWNORMAL)
+    with _scrubbed_environment():
+        ret = consts._ShellExecuteW(None, "open", str(path), None, None, consts.SW_SHOWNORMAL)
+        # ShellExecute 偶尔会在别的线程上稍晚一点才创建进程；环境多保持干净一小会儿，
+        # 确保被启动的程序拿到的就是这份（人眼察觉不到 50ms）
+        time.sleep(0.05)
     code = 0 if ret is None else int(ret)
     if code > 32:
         return True

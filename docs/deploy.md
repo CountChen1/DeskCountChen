@@ -1,13 +1,13 @@
 # DeskCountChen 部署指南（v1.6）
 
 > 分享给别人 / 搬盘，只看这一篇。核心思路：**程序与程序私有数据放一起，
-> 整个目录拷走即分享**；分类数据根继续指向 `E:\快捷方式SAO`（SAO Utils 的
+> 整个目录拷走即分享**；分类数据根继续指向 `D:\IconData`（SAO Utils 的
 > HUD 目录，不随部署漂移）。
 
 ## 1. 部署布局
 
 ```
-E:\desktopbox\
+D:\DeskCountChen\
 ├── DeskCountChen\              # 打包产物（tools/build_dist.py 生成，压缩即可分享）
 │   ├── DeskCountChen.exe
 │   └── _internal\
@@ -21,9 +21,9 @@ E:\desktopbox\
 
 - 打包产物放到**任何盘的任意目录**都能跑，但 `APP_DIR` 固定取
   "exe 所在目录的上一级 `\data`"（见 §3）。上例中
-  `E:\desktopbox\DeskCountChen\DeskCountChen.exe` → 数据在 `E:\desktopbox\data`。
+  `D:\DeskCountChen\DeskCountChen\DeskCountChen.exe` → 数据在 `D:\DeskCountChen\data`。
 - 分类数据**不在** `\data` 里：`.config.json` 的 `app.data_root` 指向
-  `E:\快捷方式SAO`，6 个分类目录（游戏加速/影音娱乐/工作学习/社交通讯/
+  `D:\IconData`，6 个分类目录（游戏加速/影音娱乐/工作学习/社交通讯/
   系统硬件/文档下载）一直在那里，与 SAO HUD 共用。
 
 ## 2. 打包与分享
@@ -69,7 +69,7 @@ Compress-Archive 生成 `dist\DeskCountChen-<版本>-win64.zip` 供 Release 挂�
 
 - `DATA_ROOT`（分类数据）与 `APP_DIR` 是两回事：默认 `DATA_ROOT = APP_DIR`，
   但 `.config.json` 的 `app.data_root` 一旦设置就以它为准（`main.py`
-  启动时注入，本机制 v1.4 起未变）。当前机器 `data_root = E:\快捷方式SAO`。
+  启动时注入，本机制 v1.4 起未变）。当前机器 `data_root = D:\IconData`。
 - frozen 态 exe 若被放进深层目录（如误拷进 `.venv\Scripts\`），只兜底
   `parent.parent`，**绝不向上无限爬**——宁可就近猜错也不把数据写进盘根；
   真要自定义位置请设 `DESKCOUNTCHEN_HOME`。
@@ -79,30 +79,30 @@ Compress-Archive 生成 `dist\DeskCountChen-<版本>-win64.zip` 供 Release 挂�
 - 启动器 .lnk 由 `DesktopShortcutManager` 幂等管理，源码态目标 =
   `pythonw.exe main.py --open "<分类>"`；**frozen 态目标 = 产品 exe 自身 +
   `--open "<分类>"`**（无脚本参数），工作目录 = exe 所在目录。
-- 当前部署的 .lnk 链：`E:\快捷方式SAO\启动-*.lnk`（6 个，SAO HUD 引用）
-  ← 逐字节复制自 `E:\desktopbox\data\.launchers\启动-*.lnk`
+- 当前部署的 .lnk 链：`D:\IconData\启动-*.lnk`（6 个，SAO HUD 引用）
+  ← 逐字节复制自 `D:\DeskCountChen\data\.launchers\启动-*.lnk`
   ← 由 `tools\rebuild_launchers_frozen.py` 用产品 exe 重建。
 - 单击 HUD 图标 → 起第二实例 → 单实例唤醒 → 第一实例弹面板。
 - **桌面上的同名 .lnk 是启动器目录的投影，不是第二个事实来源**：如果为了双击方便
-  把 `启动-*.lnk` 放到桌面，它必须与 `E:\desktopbox\data\.launchers\` 里的权威副本
+  把 `启动-*.lnk` 放到桌面，它必须与 `D:\DeskCountChen\data\.launchers\` 里的权威副本
   目标一致。`tools\verify_sao_state.py` 的第 43 项就是这条判据——它抓的是"过期副本"
   （仍指向旧 exe），而不是"桌面上有没有快捷方式"。
 
 ## 5. 本次迁移记录（2026-11-13，C 盘 → E 盘）
 
 1. `tools\build_dist.py` 产出 `dist\DeskCountChen\`，selfcheck 冒烟通过；
-2. robocopy 产物 → `E:\desktopbox\DeskCountChen\`；
-3. 迁移前 diff 确认 `C:\Users\Z\DeskCountChen` 与全量备份
-   `E:\desktopbox-backup-20261113\DeskCountChen` 一致，然后 robocopy
-   **复制**（C 盘原样保留）→ `E:\desktopbox\data\`；
+2. robocopy 产物 → `D:\DeskCountChen\DeskCountChen\`；
+3. 迁移前 diff 确认 `C:\Users\user\DeskCountChen` 与全量备份
+   `D:\DeskCountChen-backup-20261113\DeskCountChen` 一致，然后 robocopy
+   **复制**（C 盘原样保留）→ `D:\DeskCountChen\data\`；
 4. `tools\rebuild_launchers_frozen.py` 用产品 exe 重建 6 个启动器
-   （写 `E:\desktopbox\data\.launchers`，等价 frozen 产品自己 sync 的结果），
-   并覆盖发布到 `E:\快捷方式SAO\`（旧目标已失效；旧 .lnk 备份在
-   `E:\desktopbox-backup-20261113\sao-lnk`）；
+   （写 `D:\DeskCountChen\data\.launchers`，等价 frozen 产品自己 sync 的结果），
+   并覆盖发布到 `D:\IconData\`（旧目标已失效；旧 .lnk 备份在
+   `D:\DeskCountChen-backup-20261113\sao-lnk`）；
 5. 自检：`DeskCountChen.exe --selfcheck` 退出码 0 +
-   `tools\verify_sao_state.py --app-dir E:\desktopbox\data` 43 项全绿。
+   `tools\verify_sao_state.py --app-dir D:\DeskCountChen\data` 43 项全绿。
 
-**回滚**：恢复备份 `E:\desktopbox-backup-20261113\` 的 6 个 SAO 根 .lnk
+**回滚**：恢复备份 `D:\DeskCountChen-backup-20261113\` 的 6 个 SAO 根 .lnk
 （目标 = 旧 venv pythonw）+ 继续用源码态（run.bat）；C 盘数据全程未动。
 
 ## 6. 常见问题

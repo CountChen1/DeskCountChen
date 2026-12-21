@@ -378,7 +378,7 @@ mousePress(item_i) → 记录 index；启动 400ms 单次定时器；进入 Mayb
       "id": "cat_5b91e40a",
       "dir": "娱乐",
       "label": "娱乐",
-      "image": "C:\\Users\\Z\\DeskCountChen\\.icons\\cat_5b91e40a.png",
+      "image": "C:\\Users\\user\\DeskCountChen\\.icons\\cat_5b91e40a.png",
       "icon_px": 80,
       "x": 120,
       "y": 420,
@@ -1237,7 +1237,7 @@ v1.1 多选批量移动的"往后拖偏移一行"就是因为先把源行删了�
 
 | 项 | 手段 | 结果 |
 |---|---|---|
-| `SHGetKnownFolderPath` | `tools/selfcheck.py` | `C:\Users\Z\Desktop`（HRESULT 0） |
+| `SHGetKnownFolderPath` | `tools/selfcheck.py` | `C:\Users\user\Desktop`（HRESULT 0） |
 | `.lnk` 生成 | selfcheck + 单测（断言 UTF-16 内容含 `--open "工作"`） | 通过（2656 bytes，结构合法） |
 | ICO 生成 | selfcheck + `validate_ico` 结构校验 | 通过（多尺寸 PNG 容器 8.4KB/4 条目；Qt 单图 BMP 仅兜底） |
 | 隐藏 → 删 `.lnk` / 显示 → 重建 | 单测 + e2e | 通过 |
@@ -1342,7 +1342,7 @@ anchor = max{ i | work[i] is not None 且 i ∉ picked }
 
 **需求**：用户要求"文件夹里有什么就能在面板里点到"。此前 `ALLOWED_SUFFIXES =
 {".lnk", ".exe"}` 把 `.url` / `.txt` / `.pdf` 等整类丢弃 —— 真实目录
-`E://快捷方式SAO//游戏加速` 实际 27 项、面板只显示 25 项，漏掉
+`D://IconData//游戏加速` 实际 27 项、面板只显示 25 项，漏掉
 `Age of Empires II Definitive Edition.url` 与 `帝国时代笔记.txt`。
 
 **实现**（`app/folder_model.py` / `app/panel_model.py` / `app/icon_provider.py`）：
@@ -1730,7 +1730,7 @@ QScreen.grabWindow(0, 面板区域)      # 只抓面板那一小块（整屏 25�
 
 ### 12.7 启动器目录安全防线（v1.5 复审修复）
 
-**现象**：用户数据根 `E:\快捷方式SAO` **根下**出现 6 个 `启动-*.lnk`，与
+**现象**：用户数据根 `D:\IconData` **根下**出现 6 个 `启动-*.lnk`，与
 `%USERPROFILE%\DeskCountChen\.launchers\` 里那 6 个 sha256 逐字节相同、mtime 同为
 19:19:57。
 
@@ -1740,7 +1740,7 @@ QScreen.grabWindow(0, 面板区域)      # 只抓面板那一小块（整屏 25�
   的 `LAUNCHERS_DIR` 自 v1.4 起一直是 `APP_DIR / ".launchers"`（`git log -S` 只有一个提交）；
 - `set_data_root()` 只改 `DATA_ROOT`，**从不触碰** `LAUNCHERS_DIR`（现有单测断言）；
 - 关键证据：`19:19:57` 的 `app.log` 显示 6 个 .lnk 是写到
-  `C:\Users\Z\DeskCountChen\.launchers\` 的（459–464 行），**不是** E 盘；
+  `C:\Users\user\DeskCountChen\.launchers\` 的（459–464 行），**不是** E 盘；
 - E 盘那 6 个既**同内容**又**同 mtime**，是 `shutil.copy2` / `cp -p` 这类
   **保留 mtime 的复制**特征；若是程序用 `IShellLinkW` 重新写一遍，mtime 会是写入
   那一刻。故最可能是迁移期间的一次**手工/一次性复制**。
@@ -1778,7 +1778,7 @@ QScreen.grabWindow(0, 面板区域)      # 只抓面板那一小块（整屏 25�
 前台会被**周期性夺走**。12 秒采样 `GetForegroundWindow` 归属：
 
 ```
-28x  WorkBuddy.exe（宿主自身）
+28x  开发宿主进程（宿主自身）
 24x  python.exe    （并发的另一次 qa_v15_verify.py B）
 20x  python.exe    （同上）
  8x  explorer.exe
@@ -1807,7 +1807,7 @@ QScreen.grabWindow(0, 面板区域)      # 只抓面板那一小块（整屏 25�
 → 4/5
 ```
 
-**归因**：盗前台的来源是**开发宿主 `WorkBuddy.exe` 自身**（见上面 12 秒采样，它占
+**归因**：盗前台的来源是**开发宿主 `开发宿主进程` 自身**（见上面 12 秒采样，它占
 28 次），**不是测试进程并发** —— 这一批已经在 0 个并发 python 进程的条件下跑，仍然
 是 4/5。因此 **"干净窗口"在本宿主里根本不存在**：宿主自己就会周期性抢前台。于是：
 

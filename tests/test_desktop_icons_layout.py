@@ -133,7 +133,8 @@ class ModeTests(unittest.TestCase):
         self.assertTrue(all(p.outer_radius > p.inner_radius > 0 for p in ring))
         self.assertTrue(all(0 < p.span < 2 * math.pi for p in ring))
 
-    def test_group_layout_offsets_apply_only_when_unlocked(self) -> None:
+    def test_group_layout_offsets_survive_lock(self) -> None:
+        """锁定只禁止拖动/缩放，落位必须保持用户摆好的偏移（不跳回基准位置）。"""
         for mode in (MODE_ROW, MODE_COLUMN):
             cfg = _config(mode, slots=[_slot(i, cat.id) for i, cat in enumerate(CATS)])
             base = {p.cat_id: (p.x, p.y) for p in compute(cfg, CATS, [PRIMARY])}
@@ -150,7 +151,7 @@ class ModeTests(unittest.TestCase):
             self.assertEqual(moved["cat_b"], base["cat_b"])
             cfg.layout_locked = True
             locked = {p.cat_id: (p.x, p.y) for p in compute(cfg, CATS, [PRIMARY])}
-            self.assertEqual(locked, base)
+            self.assertEqual(locked, moved, "锁定时图标不得移动")
 
     def test_ring_layout_ignores_offsets_so_sectors_never_fly_away(self) -> None:
         """圆环拖拽走换位语义；偏移必须被忽略，否则扇形会飞出窗口而消失。"""
@@ -296,28 +297,42 @@ class StripStressTests(unittest.TestCase):
             for p in placed
         )
 
-    def _run(self, mode: str, n: int) -> None:
+    def _run(self, mode: str, n: int, lines: int) -> None:
         cats = [Cat(f"cat_{i:03d}") for i in range(n)]
         slots = [_slot(i, cat.id) for i, cat in enumerate(cats)]
         cfg = _config(mode, slots=slots)
         avail = (0, 0, 1920, 1040)
         placed = compute(cfg, cats, [FakeScreen("primary", (0, 0, 1920, 1080), avail)])
         self.assertEqual(len(placed), n)
-        self.assertEqual([p.slot_index for p in placed], list(range(n)), "槽位顺序应保持单条/单列")
+        self.assertEqual([p.slot_index for p in placed], list(range(n)), "槽位顺序应保持不变")
         _assert_no_overlap(self, placed)
         self.assertTrue(self._inside(placed, avail), "整组必须完整落在可用区内")
+        # 第 7 批：横条 / 竖条一行装不下就再加一排，不再把图标缩到看不清
         if mode == MODE_ROW:
-            self.assertEqual(len({p.y for p in placed}), 1, "仍是一条横条")
+            self.assertEqual(len({p.y for p in placed}), lines)
         else:
-            self.assertEqual(len({p.x for p in placed}), 1, "仍是一列竖条")
+            self.assertEqual(len({p.x for p in placed}), lines)
 
-    def test_row_20_and_50_no_overlap(self) -> None:
-        self._run(MODE_ROW, 20)
-        self._run(MODE_ROW, 50)
+    def test_row_20_stays_one_line(self) -> None:
+        self._run(MODE_ROW, 20, 1)
 
-    def test_column_20_and_50_no_overlap(self) -> None:
-        self._run(MODE_COLUMN, 20)
-        self._run(MODE_COLUMN, 50)
+    def test_row_50_wraps_into_multiple_rows(self) -> None:
+        self._run(MODE_ROW, 50, 3)
+
+    def test_column_20_wraps_a_bit(self) -> None:
+        self._run(MODE_COLUMN, 20, 3)
+
+    def test_column_50_wraps_into_multiple_columns(self) -> None:
+        self._run(MODE_COLUMN, 50, 6)
+
+    def test_wrapped_rows_do_not_shrink_icons(self) -> None:
+        """换行后每个图标仍是默认尺寸（不再整组缩小）。"""
+        n = 50
+        cats = [Cat(f"cat_{i:03d}") for i in range(n)]
+        cfg = _config(MODE_ROW, slots=[_slot(i, cat.id) for i, cat in enumerate(cats)])
+        avail = (0, 0, 1920, 1040)
+        placed = compute(cfg, cats, [FakeScreen("primary", (0, 0, 1920, 1080), avail)])
+        self.assertEqual({(p.w, p.h) for p in placed}, {(76, 98)})
 
     def test_normal_count_keeps_original_size_and_gap(self) -> None:
         cats = [Cat("cat_a"), Cat("cat_b"), Cat("cat_c")]
@@ -509,16 +524,18 @@ class ConfigPersistenceTests(unittest.TestCase):
         self.assertEqual((restored.slots[0].offset_x, restored.slots[0].offset_y), (42, -7))
         self.assertTrue(restored.slots[0].has_offset)
 
-    def test_set_layout_locked_clears_offsets(self) -> None:
+    def test_set_layout_locked_keeps_offsets(self) -> None:
+        """锁定 = 冻结现状：已有偏移必须原样保留，不得清零导致图标跳位。"""
         cfg = _config(MODE_ROW, slots=[_slot(0, "cat_a")])
         cfg.slots[0].offset_x = 10
         cfg.slots[0].offset_y = 20
         cfg.slots[0].has_offset = True
         cfg.set_layout_locked(True)
         self.assertTrue(cfg.layout_locked)
-        self.assertFalse(cfg.slots[0].has_offset)
-        self.assertEqual((cfg.slots[0].offset_x, cfg.slots[0].offset_y), (0, 0))
+        self.assertTrue(cfg.slots[0].has_offset)
+        self.assertEqual((cfg.slots[0].offset_x, cfg.slots[0].offset_y), (10, 20))
 
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+

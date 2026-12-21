@@ -1,25 +1,26 @@
-"""右键菜单“点击菜单外自动关闭”兜底轮询。
+"""右键菜单 / 设置浮窗"点击外面自动关闭"兜底轮询。
 
-图标层窗口被 ``SetParent`` 到 WorkerW，本身不抢焦点；QMenu 弹出后，点击
-Windows 桌面属于原生窗口点击，Qt 收不到对应的激活/失焦事件，菜单不会自己关。
+图标层窗口被 ``SetParent`` 到 WorkerW，本身不抢焦点；QMenu 或设置浮窗弹出后，
+点击 Windows 桌面属于原生窗口点击，Qt 收不到对应的激活/失焦事件，菜单不会自己关。
 这里复用面板验证过的方案：高频轮询 ``GetAsyncKeyState`` 高位，检测“抬起→按下”
-的瞬间；若落点不在任何可见 QMenu 矩形内，就判定为外部点击并请求关闭。
+的瞬间；若落点不在菜单 / 浮窗（含子菜单、从里面打开的对话框）内，就判定为外部
+点击并请求关闭——和桌面空白处右键菜单"点别处就关"一致。
 
 判据与红线：
 - 宽限期 250ms：忽略打开菜单的那一下点击；
-- 落点在任何可见菜单（含子菜单）矩形内一律不关；
-- 任何一步判定失败按“在菜单内”处理，宁可不关绝不误关。
+- 落点在菜单 / 浮窗 / 子菜单 / 对话框内一律不关；
+- 任何一步判定失败按"在菜单内"处理，宁可不关绝不误关。
 """
 
 from __future__ import annotations
 
 import logging
 import time
-from typing import Callable, Protocol
+from typing import Any, Callable, Protocol
 
 from PySide6.QtCore import QObject, QPoint, QRect, QTimer, Signal
 from PySide6.QtGui import QCursor
-from PySide6.QtWidgets import QApplication, QMenu
+from PySide6.QtWidgets import QApplication, QDialog, QMenu
 
 from app.win32 import input_watch
 
@@ -46,13 +47,13 @@ class SystemMenuInputSource:
 
 
 class MenuDismissWatcher(QObject):
-    """菜单可见期间的外部点击轮询器。"""
+    """菜单 / 设置浮窗可见期间的外部点击轮询器。"""
 
     dismissed = Signal()
 
     def __init__(
         self,
-        menus_provider: Callable[[], list[QMenu]],
+        menus_provider: Callable[[], list[Any]],
         source: MenuInputSource | None = None,
         parent: QObject | None = None,
         interval_ms: int = CLICK_POLL_MS,
@@ -108,29 +109,40 @@ class MenuDismissWatcher(QObject):
             return False
         return bool(pressed and not self._point_inside_menus())
 
-    def _visible_menus(self) -> list[QMenu]:
+    def _visible_menus(self) -> list[Any]:
+        """本次判定视为"菜单内部"的全部控件。
+
+        - 调用方指定的本体（QMenu 或右键设置浮窗）；
+        - 任何可见的 QMenu（子菜单是独立顶层窗口）；
+        - 从菜单 / 浮窗里打开的对话框（取色框、图标编辑器……）：这些是同一次操作的
+          一部分，在里面点击不能把菜单关掉。
+        判定失败按"在菜单内"处理，宁可不关绝不误关。
+        """
+        widgets: list[Any] = []
         try:
-            menus = list(self._menus_provider() or [])
+            widgets = [widget for widget in (self._menus_provider() or []) if widget is not None]
         except Exception:  # noqa: BLE001
-            menus = []
-        # 子菜单是独立顶层 QMenu，必须一并纳入“菜单内”判定。
+            widgets = []
         try:
+            modal = QApplication.activeModalWidget()
+            if modal is not None and modal not in widgets:
+                widgets.append(modal)
             for widget in QApplication.topLevelWidgets():
-                if isinstance(widget, QMenu) and widget.isVisible() and widget not in menus:
-                    menus.append(widget)
+                if widget.isVisible() and isinstance(widget, (QMenu, QDialog)) and widget not in widgets:
+                    widgets.append(widget)
         except Exception:  # noqa: BLE001
             pass
-        return [menu for menu in menus if menu.isVisible()]
+        return [widget for widget in widgets if widget.isVisible()]
 
     def _point_inside_menus(self) -> bool:
-        """落点在任何可见菜单内则视为内部操作；判定失败按“在菜单内”。"""
+        """落点在任何"菜单内部"控件内则视为内部操作；判定失败按"在菜单内"。"""
         try:
             pos = self.source.cursor_pos()
-            menus = self._visible_menus()
-            if not menus:
+            widgets = self._visible_menus()
+            if not widgets:
                 return True
-            for menu in menus:
-                rect: QRect = menu.geometry()
+            for widget in widgets:
+                rect: QRect = widget.geometry()
                 if rect.isValid() and rect.contains(pos):
                     return True
             return False

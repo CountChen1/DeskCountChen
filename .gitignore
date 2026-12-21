@@ -13,3 +13,7 @@ app/build_info.py
 # 打包/测试副产物
 *.spec
 .pytest_cache/
+
+# 本地调试/探针脚本（含本机路径，不入库）
+tmp_dbg.py
+tests/probe_*.py

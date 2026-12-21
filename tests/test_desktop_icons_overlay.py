@@ -17,7 +17,7 @@ from PySide6.QtCore import QObject, Qt  # noqa: E402
 from PySide6.QtGui import QPixmap  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from app.desktop_icons import MODE_ROW  # noqa: E402
+from app.desktop_icons import MODE_COLUMN, MODE_RING, MODE_ROW  # noqa: E402
 from app.desktop_icons.config import DesktopIconsConfig, IconSlot  # noqa: E402
 from app.desktop_icons.overlay import DesktopIconOverlay  # noqa: E402
 
@@ -139,6 +139,61 @@ class OverlayGuardsTests(unittest.TestCase):
         overlay.hide_icon("cat_b")
         self.assertTrue(overlay.config.slots[1].hidden, "有多个可见图标时允许隐藏")
         self.assertFalse(overlay.config.slots[0].hidden)
+
+    def test_set_mode_resets_icon_sizes_and_borders(self) -> None:
+        """三种内置布局互切：单图标尺寸 / 边框尺寸 / 旋转一律回到默认且彼此一致。"""
+        cats = [Cat("cat_a", "分类A"), Cat("cat_b", "分类B"), Cat("cat_c", "分类C")]
+        slots = [
+            IconSlot(index=0, cat_id="cat_a", x=48, y=48, size_px=128, rotation=51.5, has_pos=True),
+            IconSlot(index=1, cat_id="cat_b", x=148, y=48, size_px=96, has_pos=True),
+            IconSlot(index=2, cat_id="cat_c", x=248, y=48, size_px=105, has_pos=True),
+        ]
+        overlay = self._overlay(slots, cats)
+        overlay.config.mode = MODE_ROW
+        overlay.apply_layout()
+        for mode in (MODE_COLUMN, MODE_RING, MODE_ROW):
+            overlay.set_mode(mode)
+            self.assertTrue(
+                all(slot.size_px == 0 for slot in slots),
+                f"切到 {mode} 后槽位个性化尺寸应清零",
+            )
+            self.assertTrue(
+                all(slot.rotation == 0.0 for slot in slots),
+                f"切到 {mode} 后槽位旋转角度应清零（带着角度切布局整组会不一致）",
+            )
+            placed = [p for p in overlay._placements.values() if not p.is_center]
+            self.assertTrue(placed)
+            self.assertEqual(
+                len({p.size_px for p in placed}), 1,
+                f"切到 {mode} 后所有图标尺寸必须一致",
+            )
+            self.assertEqual(placed[0].size_px, overlay.config.icon_px)
+            self.assertEqual(
+                len({(p.w, p.h) for p in placed}), 1,
+                f"切到 {mode} 后图标窗口 / 边框尺寸必须一致",
+            )
+            self.assertTrue(
+                all(p.rotation == 0.0 for p in placed),
+                f"切到 {mode} 后落位的旋转角度应全部为 0",
+            )
+
+    def test_lock_keeps_dragged_positions(self) -> None:
+        """打开"锁定布局"只冻结拖动与缩放，不得把图标送回基准位置。"""
+        cats = [Cat("cat_a", "分类A"), Cat("cat_b", "分类B")]
+        slots = [
+            IconSlot(index=0, cat_id="cat_a", x=48, y=48, has_pos=True),
+            IconSlot(index=1, cat_id="cat_b", x=148, y=48, has_pos=True),
+        ]
+        overlay = self._overlay(slots, cats)
+        overlay.config.mode = MODE_ROW
+        overlay.apply_layout()
+        base = overlay._base_placements["cat_a"]
+        overlay._on_drag_finished("cat_a", base.x + 30, base.y + 12)
+        before = {cid: (p.x, p.y) for cid, p in overlay._placements.items()}
+        overlay.set_layout_locked(True)
+        after = {cid: (p.x, p.y) for cid, p in overlay._placements.items()}
+        self.assertEqual(after, before, "锁定后图标位置必须保持不变")
+        self.assertFalse(overlay.windows["cat_a"]._draggable, "锁定后仍应禁止拖动")
 
 
 if __name__ == "__main__":

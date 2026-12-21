@@ -7,7 +7,7 @@
 本脚本做三件事（**幂等，可重复执行**）：
 1. 备份现有 ``%USERPROFILE%\\DeskCountChen\\.config.json`` 到同目录
    ``.config.json.bak-<YYYYmmdd-HHMMSS>``（备份失败立即中止，绝不先改配置）；
-2. 写入新配置：``app.data_root = E:\\快捷方式SAO``、``app.shortcut_mode = launcher``、
+2. 写入新配置：``app.data_root = D:\\IconData``、``app.shortcut_mode = launcher``、
    ``category_exclude`` 用默认值；分类集合 = 数据根下真实存在的这 6 个目录
    （游戏加速 / 影音娱乐 / 工作学习 / 社交通讯 / 系统硬件 / 文档下载），
    皮肤沿用旧"常用"分类（radius=12 / #21C9F8 / opacity=62 / anchor / 479×522）；
@@ -16,7 +16,7 @@
    .lnk 并打印路径。
 
 **安全红线**：只写 ``%USERPROFILE%\\DeskCountChen``（配置 + .launchers + .icons），
-绝不写 / 改 / 删 ``E:\\快捷方式SAO`` 下的任何文件（只读取目录名判断分类）。
+绝不写 / 改 / 删 ``D:\\IconData`` 下的任何文件（只读取目录名判断分类）。
 
 **执行顺序至关重要**：DeskCountChen **必须先退出**。运行中的旧实例内存里是旧配置，
 它退出时会把旧配置写回磁盘，迁移成果会被静默覆盖。脚本会用单实例互斥量探测，
@@ -42,7 +42,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 # 必须在导入 QtWidgets 之前：无桌面环境（服务器 / CI）也要能跑
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-TARGET_DATA_ROOT = r"E:\快捷方式SAO"
+TARGET_DATA_ROOT = r"D:\IconData"
 CATEGORY_DIRS = ("游戏加速", "影音娱乐", "工作学习", "社交通讯", "系统硬件", "文档下载")
 LEGACY_SKIN_SOURCE_DIR = "常用"     # 皮肤模板来源（旧"常用"分类）
 MUTEX_NAME = r"Local\DeskCountChen.SingleInstance.Mutex"

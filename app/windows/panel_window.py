@@ -676,6 +676,10 @@ class PanelWindow(QWidget):
             input_watch.force_foreground(int(self.winId()))
         except Exception as exc:  # noqa: BLE001 - 抢前台失败绝不能影响显示
             logger.debug("force_foreground 异常: %s", exc)
+        # Windows 前台锁定下 activateWindow() 可能失败，但面板仍是 topmost。
+        # 显式提升一次 z-order，避免它留在桌面图标层/提示窗后面，出现“看得见
+        # 但点不到”的假死。showWithoutActivating 的图标层不会被激活或抢焦点。
+        self.raise_()
         # 兜底轮询：从此刻开始计时 300ms 宽限期
         self._watch.start()
 

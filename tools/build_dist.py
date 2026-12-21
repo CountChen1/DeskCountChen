@@ -17,8 +17,8 @@
    且 ``--version`` 能报出「Desk CountChen」+ 版本号。
 
 产物布局（与 docs/deploy.md 一致）：dist/DeskCountChen/DeskCountChen.exe +
-_internal/。把整个 DeskCountChen 目录放到 ``E:\\desktopbox\\`` 下即可运行，
-数据根自动落在 ``E:\\desktopbox\\data``（见 app/paths.py frozen 分支）。
+_internal/。把整个 DeskCountChen 目录放到 ``D:\\DeskCountChen\\`` 下即可运行，
+数据根自动落在 ``D:\\DeskCountChen\\data``（见 app/paths.py frozen 分支）。
 """
 
 from __future__ import annotations
@@ -36,6 +36,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from app import brand  # noqa: E402 - 必须先修好 sys.path
+from app.i18n import TRANSLATION_NAME  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 log = logging.getLogger("build_dist")
@@ -171,6 +172,25 @@ def clean_previous() -> None:
             shutil.rmtree(d, ignore_errors=True)
 
 
+def extra_data() -> list[str]:
+    """需要随包携带的数据文件（``源;目标目录``）。
+
+    Qt 自带对话框的简体中文翻译 ``qtbase_zh_CN.qm``：PyInstaller 默认不带，
+    缺了它取色框 / 标准按钮就显示英文（见 app/i18n.py）。
+    """
+    items: list[str] = []
+    spec = importlib.util.find_spec("PySide6")
+    package = Path(spec.submodule_search_locations[0]) if spec and spec.submodule_search_locations else None
+    name = TRANSLATION_NAME
+    source = package / "translations" / name if package else None
+    if source is not None and source.is_file():
+        items.append(f"{source};translations")
+        log.info("随包携带 Qt 中文翻译：%s", source)
+    else:
+        log.warning("找不到 Qt 中文翻译 %s（PySide6/translations），对话框将是英文", name)
+    return items
+
+
 def run_pyinstaller() -> None:
     """PyInstaller onedir/windowed 打包 main.py。"""
     cmd = [
@@ -186,6 +206,8 @@ def run_pyinstaller() -> None:
     ]
     for mod in EXCLUDE_MODULES:
         cmd += ["--exclude-module", mod]
+    for item in extra_data():
+        cmd += ["--add-data", item]
     cmd.append(str(PROJECT_ROOT / "main.py"))
     log.info("运行 PyInstaller ...")
     subprocess.run(cmd, check=True, cwd=str(PROJECT_ROOT))

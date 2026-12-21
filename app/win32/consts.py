@@ -249,6 +249,8 @@ WNDENUMPROC = ctypes.WINFUNCTYPE(BOOL, HWND, LPARAM)
 WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_APPWINDOW = 0x00040000
 WS_EX_NOACTIVATE = 0x08000000
+WS_EX_LAYERED = 0x00080000
+WS_EX_TRANSPARENT = 0x00000020
 
 # GetWindowLongPtr 索引
 GWL_EXSTYLE = -20
@@ -260,6 +262,8 @@ GA_PARENT = 1
 # SetWindowPos 的 hWndInsertAfter 与 flags
 HWND_TOP = 0
 HWND_BOTTOM = 1
+HWND_TOPMOST = -1
+HWND_NOTOPMOST = -2
 SWP_NOSIZE = 0x0001
 SWP_NOMOVE = 0x0002
 SWP_NOZORDER = 0x0004
@@ -274,6 +278,7 @@ WM_SHELL_PRIVATE = 0x052C
 # ShowWindow 命令
 SW_HIDE = 0
 SW_SHOW = 5
+SW_SHOWNOACTIVATE = 4
 
 # 虚拟键（真机探针）
 VK_LBUTTON = 0x01
@@ -310,6 +315,42 @@ _SetWindowPos = user32.SetWindowPos
 _SetWindowPos.argtypes = [HWND, HWND, ctypes.c_int, ctypes.c_int,
                           ctypes.c_int, ctypes.c_int, UINT]
 _SetWindowPos.restype = BOOL
+
+# RedrawWindow 标志：强制"立即失效 + 立刻重绘 + 含子窗口"，
+# 用于桌面子窗口改了背景却仍显示旧像素的场景。
+RDW_INVALIDATE = 0x0001
+RDW_UPDATENOW = 0x0100
+RDW_ALLCHILDREN = 0x0080
+RDW_FRAME = 0x0400
+
+_RedrawWindow = user32.RedrawWindow
+_RedrawWindow.argtypes = [HWND, ctypes.c_void_p, ctypes.c_void_p, UINT]
+_RedrawWindow.restype = BOOL
+
+# 窗口区域（点击穿透）：嵌入 WorkerW 之后 Qt 的 setMask 不再落到原生窗口上，
+# 必须自己按矩形并集 SetWindowRgn，否则整屏窗口会把桌面点击全吃掉。
+gdi32 = ctypes.windll.gdi32
+RGN_OR = 2
+
+_CreateRectRgn = gdi32.CreateRectRgn
+_CreateRectRgn.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
+_CreateRectRgn.restype = HANDLE
+
+_CombineRgn = gdi32.CombineRgn
+_CombineRgn.argtypes = [HANDLE, HANDLE, HANDLE, ctypes.c_int]
+_CombineRgn.restype = ctypes.c_int
+
+_DeleteObject = gdi32.DeleteObject
+_DeleteObject.argtypes = [HANDLE]
+_DeleteObject.restype = BOOL
+
+_SetWindowRgn = user32.SetWindowRgn
+_SetWindowRgn.argtypes = [HWND, HANDLE, BOOL]
+_SetWindowRgn.restype = ctypes.c_int
+
+_GetWindowRgn = user32.GetWindowRgn
+_GetWindowRgn.argtypes = [HWND, HANDLE]
+_GetWindowRgn.restype = ctypes.c_int
 
 _GetWindowLongPtrW = user32.GetWindowLongPtrW
 _GetWindowLongPtrW.argtypes = [HWND, ctypes.c_int]
@@ -358,6 +399,10 @@ _ShowWindow.restype = BOOL
 _WindowFromPoint = user32.WindowFromPoint
 _WindowFromPoint.argtypes = [wintypes.POINT]
 _WindowFromPoint.restype = HWND
+
+_GetWindowThreadProcessId = user32.GetWindowThreadProcessId
+_GetWindowThreadProcessId.argtypes = [HWND, ctypes.POINTER(wintypes.DWORD)]
+_GetWindowThreadProcessId.restype = wintypes.DWORD
 
 _keybd_event = user32.keybd_event
 _keybd_event.argtypes = [wintypes.BYTE, wintypes.BYTE, DWORD, ctypes.c_void_p]

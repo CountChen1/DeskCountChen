@@ -8,10 +8,43 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from PySide6.QtGui import QAction, QColor
-from PySide6.QtWidgets import QColorDialog, QMenu
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QAction, QColor, QCursor, QGuiApplication, QIcon, QPainter, QPixmap
+from PySide6.QtWidgets import QColorDialog, QDialog, QMenu
 
 from app.desktop_icons import LAYOUT_MODES, MODE_LABELS
+
+# 图标背景常用色（菜单里带色块图标，点一下即生效，不必走取色对话框）。
+PRESET_COLORS: tuple[tuple[str, str], ...] = (
+    ("靛蓝", "#6265FF"),
+    ("天青", "#3BA7FF"),
+    ("青碧", "#2FD3B5"),
+    ("草绿", "#57C15A"),
+    ("明黄", "#F2C14E"),
+    ("活力橙", "#FF8A3D"),
+    ("玫红", "#FF5C8A"),
+    ("紫罗兰", "#A46BFF"),
+    ("石墨", "#2B2F36"),
+    ("银灰", "#C9CED6"),
+)
+
+SWATCH_PX = 16
+
+
+def _swatch_icon(hex_value: str) -> QIcon:
+    """生成颜色小方块图标（带一圈浅边框，深色皮肤下也看得清）。"""
+    pixmap = QPixmap(SWATCH_PX, SWATCH_PX)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    color = QColor(hex_value)
+    if not color.isValid():
+        color = QColor(32, 38, 48)
+    painter.setBrush(color)
+    painter.setPen(QColor(255, 255, 255, 120))
+    painter.drawRoundedRect(1, 1, SWATCH_PX - 2, SWATCH_PX - 2, 3, 3)
+    painter.end()
+    return QIcon(pixmap)
 
 
 class ContextMenuBuilder:
@@ -22,6 +55,20 @@ class ContextMenuBuilder:
     ACTION_SET_BACKGROUND = "set_background"
     ACTION_HIDE = "hide_icon"
     ACTION_RESTORE = "restore_icon"
+    # 右键设置浮窗（quick_settings.py）专用：只作用于当前这个图标的设置
+    ACTION_SET_ICON_BACKGROUND = "set_icon_background"
+    ACTION_SET_ICON_METRICS = "set_icon_metrics"
+    ACTION_SET_ICON_IMAGE = "set_icon_image"
+    ACTION_RESET_ICON_IMAGE = "reset_icon_image"
+    ACTION_SET_ICON_LABEL_COLOR = "set_icon_label_color"
+    ACTION_SET_ICON_LABEL_OPACITY = "set_icon_label_opacity"
+    ACTION_SET_ICON_BORDER_COLOR = "set_icon_border_color"
+    ACTION_SET_ICON_BORDERLESS = "set_icon_borderless"
+    ACTION_SET_ICON_OPACITY = "set_icon_opacity"
+    # 第 7 批：重命名 / 删除这个图标（不是隐藏）/ 新增一个指向任意文件夹的图标
+    ACTION_RENAME = "rename_category"
+    ACTION_DELETE = "delete_icon"
+    ACTION_ADD_CATEGORY = "add_category_path"
 
     @staticmethod
     def _label(cat: Any) -> str:
@@ -42,12 +89,32 @@ class ContextMenuBuilder:
         return str(value) if value else None
 
     @staticmethod
-    def _choose_color(config: Any, dispatch: Callable[[str, Any], None]) -> None:
+    def _choose_color(config: Any, dispatch: Callable[[str, Any], None], parent=None) -> None:
         current = QColor(str(getattr(config, "background_color", "#202630")))
         if not current.isValid():
             current = QColor(32, 38, 48)
-        chosen = QColorDialog.getColor(current, None, "选择图标背景颜色")
-        if chosen.isValid():
+        # 图标窗嵌在桌面层里不抢焦点：静态 getColor 的原生对话框会被压在桌面下，
+        # 表现为"点了背景颜色…什么都没发生"。这里自建对话框、钉成 topmost，并
+        # 居中摆放（跟随菜单会贴到屏幕底部，确定/取消按钮被挤到屏幕外）。
+        dialog = QColorDialog(current)
+        dialog.setWindowTitle("选择图标背景颜色")
+        dialog.setOption(QColorDialog.ColorDialogOption.DontUseNativeDialog, True)
+        dialog.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+        dialog.setWindowFlag(Qt.WindowType.Tool, True)
+        screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+        if screen is not None:
+            available = screen.availableGeometry()
+            dialog.adjustSize()
+            dialog.move(
+                available.center().x() - dialog.width() // 2,
+                available.center().y() - dialog.height() // 2,
+            )
+        dialog.show()
+        dialog.raise_()
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        chosen = dialog.currentColor()
+        dialog.deleteLater()
+        if accepted and chosen.isValid():
             dispatch(
                 ContextMenuBuilder.ACTION_SET_BACKGROUND,
                 {"style": "glass", "color": chosen.name()},
@@ -115,11 +182,14 @@ class ContextMenuBuilder:
         )
         background_menu.addAction(glass_action)
 
-        color_action = QAction("背景颜色...", background_menu)
-        color_action.triggered.connect(
-            lambda _checked=False: ContextMenuBuilder._choose_color(config, dispatch)
+        # 背景颜色：不再铺预设色块（用户要求），直接进取色器一步到位。
+        background_menu.addSeparator()
+        custom_action = QAction("设置颜色…", background_menu)
+        custom_action.triggered.connect(
+            lambda _checked=False: ContextMenuBuilder._choose_color(config, dispatch, menu)
         )
-        background_menu.addAction(color_action)
+        background_menu.addAction(custom_action)
+        background_menu.addSeparator()
 
         opacity_menu = background_menu.addMenu("背景透明度")
         current_opacity = int(getattr(config, "background_opacity", 55))

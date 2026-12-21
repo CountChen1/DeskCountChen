@@ -234,6 +234,12 @@ class PanelGrid(QListView):
         self.delegate.grid = self
         self.setItemDelegate(self.delegate)
 
+        # 启动只认 QListView 的标准 clicked 信号。自定义 release 分支曾与
+        # QDrag / 模型刷新竞争：按下后的 index 可能失效，或释放事件被视图
+        # 吞掉，最终表现为“看得到图标但单击没有反应”。标准 clicked 由视图
+        # 在同一条完整单击手势结束时统一发出，避免两套状态机各自判定。
+        self.clicked.connect(self._on_clicked)
+
         # -- 悬停状态（静态高亮，无动画） ------------------------------------
         # setMouseTracking：无按键时也要收到 MouseMove，否则悬停无法跟随。
         # v1.5.1：150ms 缓动定时器（_hover_timer/_hover_tick）已随放大动画
@@ -249,6 +255,8 @@ class PanelGrid(QListView):
         # 手势状态
         self._press_index = QModelIndex()
         self._press_pos = QPoint()          # 全局坐标
+        self._press_entry: Entry | None = None  # 按下时的条目快照（模型刷新兜底）
+        self._press_row = -1
         self._suppress_release = False      # QDrag.exec 吞掉释放事件后放行下一次
         self._edit_timer = QTimer(self)
         self._edit_timer.setSingleShot(True)
@@ -370,6 +378,18 @@ class PanelGrid(QListView):
     # -- 手势状态机（面板条目） ----------------------------------------------
 
     def eventFilter(self, obj, ev) -> bool:  # noqa: N802
+        # 面板关闭时是 deleteLater()：C++ 对象已删除后仍可能收到排队事件，
+        # 此时访问 self.* 会抛 RuntimeError（libshiboken: Internal C++ object
+        # already deleted），PySide6 下会直接带走整个进程。整段吞掉即可。
+        try:
+            return self._filter_event(obj, ev)
+        except RuntimeError:
+            return False
+        except Exception:  # noqa: BLE001
+            logger.exception("面板事件过滤异常（已忽略）")
+            return False
+
+    def _filter_event(self, obj, ev) -> bool:
         if obj is self.viewport() and isinstance(ev, QMouseEvent):
             t = ev.type()
             if t == QMouseEvent.Type.MouseButtonPress and ev.button() == Qt.MouseButton.LeftButton:
@@ -378,10 +398,16 @@ class PanelGrid(QListView):
                 self._suppress_release = False
                 if idx.isValid():
                     self._press_pos = ev.globalPosition().toPoint()
+                    self._press_row = idx.row()
+                    self._press_entry = (
+                        self.panel_model.entry_at(idx.row()) if self.panel_model else None
+                    )
                     if not self.edit_mode:
                         self._edit_timer.start()
                 else:
                     self._press_index = QModelIndex()
+                    self._press_entry = None
+                    self._press_row = -1
                     if self.edit_mode:
                         self.exit_edit_mode()  # 点击空白退出编辑态
             elif t == QMouseEvent.Type.MouseMove:
@@ -389,7 +415,17 @@ class PanelGrid(QListView):
                     # 无按键移动 → 更新悬停行（悬停跟随鼠标）
                     idx_hover = self.indexAt(ev.position().toPoint())
                     self.set_hover_row(idx_hover.row() if idx_hover.isValid() else -1)
-                if self._press_index.isValid():
+                elif not (ev.buttons() & Qt.MouseButton.LeftButton):
+                    # 释放事件偶尔会因鼠标移出视图 / 原生拖拽结束而漏派。
+                    # 若把旧的 _press_index 留在原地，下一次普通悬停移动也会
+                    # 被误判成拖拽，图标因此“消失”且无法单击启动。这里主动
+                    # 收敛残留手势，不改变正常按住拖动时的行为。
+                    self._edit_timer.stop()
+                    self._press_index = QModelIndex()
+                    self._press_entry = None
+                    self._press_row = -1
+                    self._suppress_release = False
+                else:
                     delta = ev.globalPosition().toPoint() - self._press_pos
                     if abs(delta.x()) > DRAG_THRESHOLD_PX or abs(delta.y()) > DRAG_THRESHOLD_PX:
                         self._edit_timer.stop()
@@ -400,14 +436,23 @@ class PanelGrid(QListView):
                     # QDrag.exec 后的残留释放事件：吞掉，避免误触发单击启动
                     self._suppress_release = False
                     self._press_index = QModelIndex()
+                    self._press_entry = None
+                    self._press_row = -1
                     return True
                 if self._edit_timer.isActive():
                     self._edit_timer.stop()
-                if not self.edit_mode and self._press_index.isValid() and self.panel_model:
-                    entry = self.panel_model.entry_at(self._press_index.row())
-                    if entry is not None:
-                        self._maybe_launch(entry)
+                # 正常路径由 QListView.clicked 统一启动；这里用按下时的条目
+                # 快照兜底目录监听重建模型的情况。要求松手仍落在同一行，避免
+                # 按下 A、移到 B 松手时误启动 A。两路同时触发由 _maybe_launch
+                # 的 0.5s 去重保证只启动一次。
+                release_index = self.indexAt(ev.position().toPoint())
+                if (not self.edit_mode and self._press_entry is not None
+                        and release_index.isValid()
+                        and release_index.row() == self._press_row):
+                    self._maybe_launch(self._press_entry)
                 self._press_index = QModelIndex()
+                self._press_entry = None
+                self._press_row = -1
             elif t == QEvent.Type.Leave:
                 self.set_hover_row(-1)
         return super().eventFilter(obj, ev)
@@ -418,6 +463,17 @@ class PanelGrid(QListView):
             event.accept()
             return
         super().keyPressEvent(event)
+
+    def _on_clicked(self, index: QModelIndex) -> None:
+        """QListView 确认的完整单击才启动；编辑态与拖拽残留不启动。"""
+        if self.edit_mode or self._suppress_release or not index.isValid():
+            return
+        if self.panel_model is None:
+            return
+        entry = self.panel_model.entry_at(index.row())
+        if entry is not None:
+            logger.debug("面板图标单击: %s", entry.path)
+            self._maybe_launch(entry)
 
     def _maybe_launch(self, entry: Entry) -> None:
         """单击启动（防双击连发两次）。"""
@@ -517,6 +573,8 @@ class PanelGrid(QListView):
         drag.setHotSpot(hot)
         self._suppress_release = True   # 拖拽结束后的释放事件不再当作单击
         self._press_index = QModelIndex()
+        self._press_entry = None
+        self._press_row = -1
         drag.exec(Qt.DropAction.MoveAction)
 
     def dragEnterEvent(self, event) -> None:  # noqa: N802

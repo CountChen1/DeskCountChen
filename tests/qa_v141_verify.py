@@ -15,7 +15,7 @@
   - 唯一读取的私有观察点是 ``FolderModel._signature``（只读），
     用于验证"扫描口径与签名口径一致"这条内部一致性约束。
 
-铁律遵守情况：所有落盘一律在 ``%TEMP%`` 下；对 ``E:\\快捷方式SAO`` 只做
+铁律遵守情况：所有落盘一律在 ``%TEMP%`` 下；对 ``D:\\IconData`` 只做
 ``os.listdir``/``stat``/只读取图，脚本前后对真实用户配置做 sha256 对拍。
 
 用法::
@@ -58,7 +58,7 @@ SAME_TOL = 2.0      # 同一取图路径的平均色差上限
 DIFF_MIN = 2.0      # "明显不同"的下限
 
 # 真实用户数据（只读；绝不在此目录下写任何东西）
-SAO_GAME_DIR = Path(r"E:\快捷方式SAO\游戏加速")
+SAO_GAME_DIR = Path(r"D:\IconData\游戏加速")
 REAL_URL = "Age of Empires II Definitive Edition.url"
 REAL_TXT = "帝国时代笔记.txt"
 
@@ -524,7 +524,7 @@ def case_a_url_icon(tmp: Path) -> None:
 
 
 def case_a_real_data(tmp: Path) -> None:
-    print("\n=== A9. 真实数据 E:\\快捷方式SAO\\游戏加速（只读） ===")
+    print("\n=== A9. 真实数据 D:\\IconData\\游戏加速（只读） ===")
     if not SAO_GAME_DIR.is_dir():
         check("A9 真实目录可访问", False, str(SAO_GAME_DIR))
         return

@@ -12,7 +12,7 @@
 | 键 | 含义 |
 |---|---|
 | ``config`` | ``%USERPROFILE%\\DeskCountChen\\.config.json`` 的 sha256 / size |
-| ``sao`` | ``E:\\快捷方式SAO`` 的文件数 / 总字节 / 清单摘要 |
+| ``sao`` | ``D:\\IconData`` 的文件数 / 总字节 / 清单摘要 |
 | ``desktop`` | 真实桌面条目集合（16 项、其中 12 个 .lnk） |
 | ``launchers`` | ``.launchers`` 下 6 个 .lnk 的 mtime（零重建证据） |
 | ``icons`` | ``.icons/ico`` 下 6 个 .ico 的 mtime（零重建证据） |
@@ -44,7 +44,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 USERPROFILE = Path(os.environ.get("USERPROFILE", str(Path.home())))
 APP_DIR = USERPROFILE / "DeskCountChen"
 CONFIG_PATH = APP_DIR / ".config.json"
-SAO_ROOT = Path(r"E:\快捷方式SAO")
+SAO_ROOT = Path(r"D:\IconData")
 DESKTOP = USERPROFILE / "Desktop"
 LAUNCHERS_DIR = APP_DIR / ".launchers"
 ICO_DIR = APP_DIR / ".icons" / "ico"
@@ -160,7 +160,7 @@ def _crash_state() -> dict:
 def _sao_root_files() -> list[dict]:
     """数据根**根目录**下的文件（正常应为空：根目录只该有分类目录）。
 
-    为什么要单独列：``E:\\快捷方式SAO`` 根下曾被误写 6 个 ``启动-*.lnk``
+    为什么要单独列：``D:\\IconData`` 根下曾被误写 6 个 ``启动-*.lnk``
     （与 ``.launchers`` 里逐字节相同）。它们混在"文件数/字节数"里看不出来，
     必须单列，否则会被"跑前跑后未变化 = 零污染"掩盖成一个通过项。
 
@@ -226,11 +226,11 @@ def compare(before: dict, after: dict) -> list[tuple[str, bool, str]]:
         f"{b['sha256'][:12]}… -> {a['sha256'][:12]}…")
 
     b, a = before["sao"], after["sao"]
-    add("E:\\快捷方式SAO 文件数未变",
+    add("D:\\IconData 文件数未变",
         b["files"] == a["files"], f"{b['files']} -> {a['files']} 个文件")
-    add("E:\\快捷方式SAO 总字节未变",
+    add("D:\\IconData 总字节未变",
         b["bytes"] == a["bytes"], f"{b['bytes']} -> {a['bytes']} 字节")
-    add("E:\\快捷方式SAO 清单摘要未变（无增删改）",
+    add("D:\\IconData 清单摘要未变（无增删改）",
         b["digest"] == a["digest"],
         f"{b['digest'][:12]}… -> {a['digest'][:12]}…")
 

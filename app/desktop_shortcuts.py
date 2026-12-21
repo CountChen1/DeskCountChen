@@ -653,7 +653,7 @@ class DesktopShortcutManager:
 
         为什么要有这道防线：启动器 .lnk 是"给 SAO HUD 图标引用的入口文件"，
         必须待在 ``%USERPROFILE%\\DeskCountChen\\.launchers``。一旦某个调用方把
-        ``launcher_dir`` 传成用户**数据根**（例如 ``E:\\快捷方式SAO``），
+        ``launcher_dir`` 传成用户**数据根**（例如 ``D:\\IconData``），
         6 个 ``启动-*.lnk`` 就会直接落在用户自己的分类数据根上，混在用户目录里——
         这是"动了用户数据"，属于必须无条件拦住的事，跟调用方写没写错无关。
 

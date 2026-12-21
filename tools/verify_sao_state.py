@@ -6,10 +6,10 @@
 用法：
     .venv\\Scripts\\python.exe tools\\verify_sao_state.py
     .venv\\Scripts\\python.exe tools\\verify_sao_state.py --json
-    .venv\\Scripts\\python.exe tools\\verify_sao_state.py --app-dir E:\\desktopbox\\data
+    .venv\\Scripts\\python.exe tools\\verify_sao_state.py --app-dir D:\\DeskCountChen\\data
 
 判据（全部来自 .config.json 与磁盘事实，不猜）：
- 1. app.data_root 指向 E:\\快捷方式SAO（用户指定的数据根）
+ 1. app.data_root 指向 D:\\IconData（用户指定的数据根）
  2. app.shortcut_mode == 'launcher'（不再往桌面写 .lnk）
  3. strip_extensions / strip_shortcut_overlay 均为 True（名称去扩展名、图标去箭头）
  4. category_exclude 恰好挡住 快捷方式 / 桌面 / z全部 三个容器目录
@@ -26,7 +26,7 @@
 v1.6 部署态适配：APP_DIR 不再写死 ``%USERPROFILE%\\DeskCountChen``。解析优先级
 （与产品语义对齐，见 app/paths.py 的 frozen 分支）：
 ``--app-dir`` 显式指定 > 环境变量 ``DESKCOUNTCHEN_HOME`` > 部署默认
-``E:\\desktopbox\\data``（存在 .config.json 才认）> 源码态旧目录
+``D:\\DeskCountChen\\data``（存在 .config.json 才认）> 源码态旧目录
 ``%USERPROFILE%\\DeskCountChen``。
 """
 
@@ -57,8 +57,8 @@ from app.config import (  # noqa: E402
 )
 
 HOME = Path(os.environ.get("USERPROFILE", str(Path.home())))
-EXPECTED_ROOT = r"E:\快捷方式SAO"
-FROZEN_DEFAULT_APP_DIR = Path(r"E:\desktopbox\data")   # v1.6 部署默认（见 docs/deploy.md）
+EXPECTED_ROOT = r"D:\IconData"
+FROZEN_DEFAULT_APP_DIR = Path(r"D:\DeskCountChen\data")   # v1.6 部署默认（见 docs/deploy.md）
 EXPECTED_DIRS = ["游戏加速", "影音娱乐", "工作学习", "社交通讯", "系统硬件", "文档下载"]
 EXPECTED_EXCLUDE = ["快捷方式", "桌面", "z全部"]
 
@@ -67,7 +67,7 @@ def resolve_app_dir(explicit: str | None = None) -> Path:
     """本工具视角的 APP_DIR（v1.6 起不再写死 C 盘）。
 
     优先级：``--app-dir`` 显式指定 > 环境变量 ``DESKCOUNTCHEN_HOME`` > 部署默认
-    ``E:\\desktopbox\\data``（必须存在 .config.json 才认，避免在未迁移的机器上
+    ``D:\\DeskCountChen\\data``（必须存在 .config.json 才认，避免在未迁移的机器上
     误选空目录）> 源码态旧目录 ``%USERPROFILE%\\DeskCountChen``。
     """
     if explicit:
@@ -163,7 +163,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="DeskCountChen v1.4 SAO 接入状态自检（只读）")
     ap.add_argument("--json", action="store_true", help="以 JSON 输出结果")
     ap.add_argument("--app-dir", default=None,
-                    help="程序私有目录（默认按 DESKCOUNTCHEN_HOME → E:\\desktopbox\\data "
+                    help="程序私有目录（默认按 DESKCOUNTCHEN_HOME → D:\\DeskCountChen\\data "
                          "→ %USERPROFILE%\\DeskCountChen 顺序解析）")
     args = ap.parse_args()
     app_dir = resolve_app_dir(args.app_dir)
@@ -180,7 +180,7 @@ def main() -> int:
     cats = cfg.get("categories", [])
 
     # 1-4 全局开关
-    check("数据根 = E:\\快捷方式SAO", app_cfg.get("data_root") == EXPECTED_ROOT,
+    check("数据根 = D:\\IconData", app_cfg.get("data_root") == EXPECTED_ROOT,
           repr(app_cfg.get("data_root")))
     check("落点模式 = launcher（不写桌面 .lnk）",
           app_cfg.get("shortcut_mode") == "launcher", repr(app_cfg.get("shortcut_mode")))

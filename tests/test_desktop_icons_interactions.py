@@ -119,15 +119,16 @@ class PersonalStyleTests(unittest.TestCase):
         self.assertEqual(placed["cat_a"].size_px, 96)
         self.assertEqual(placed["cat_a"].rotation, 0.0)
 
-    def test_swap_categories_moves_style_with_category(self) -> None:
+    def test_swap_categories_keeps_size_at_position(self) -> None:
+        """换位后尺寸留在位置：圆环里中心圆拖到扇形位不会把扇形撑成圆的尺寸。"""
         cfg = DesktopIconsConfig(mode=MODE_RING)
         cfg.slots = [IconSlot(0, "cat_a"), IconSlot(1, "cat_b")]
         cfg.set_icon_style("cat_a", size_px=96, rotation=30.0)
         self.assertTrue(cfg.swap_categories("cat_a", "cat_b"))
         self.assertEqual(cfg.slots[0].cat_id, "cat_b")
         self.assertEqual(cfg.slots[1].cat_id, "cat_a")
-        self.assertEqual(cfg.slots[1].size_px, 96)
-        self.assertEqual(cfg.slots[1].rotation, 30.0)
+        self.assertEqual(cfg.slots[1].size_px, 0, "cat_a 的尺寸留在 0 号槽位")
+        self.assertEqual(cfg.slots[0].size_px, 96, "1 号槽位原本的尺寸留在 1 号槽位")
         self.assertFalse(cfg.swap_categories("cat_a", "missing"))
 
     def test_ring_center_defaults_and_follows_swap(self) -> None:
@@ -159,10 +160,18 @@ class IconInteractionTests(unittest.TestCase):
 
     def test_hover_near_border_shows_resize_cursor(self) -> None:
         window = self._window()
+        window.set_draggable(True)  # 未锁定：边框可缩放
         w, h = window.width(), window.height()
         window.mouseMoveEvent(FakeEv((w - 2, h - 2), (100 + w - 2, 100 + h - 2)))
         self.assertEqual(window.cursor().shape(), Qt.CursorShape.SizeFDiagCursor)
         window.mouseMoveEvent(FakeEv((w // 2, h // 2), (100 + w // 2, 100 + h // 2)))
+        self.assertEqual(window.cursor().shape(), Qt.CursorShape.ArrowCursor)
+
+    def test_locked_layout_keeps_arrow_cursor_on_border(self) -> None:
+        """锁定布局时缩放被禁用，边框上不应显示缩放箭头误导用户。"""
+        window = self._window()  # _draggable=False 表示"锁定布局"
+        w, h = window.width(), window.height()
+        window.mouseMoveEvent(FakeEv((w - 2, h - 2), (100 + w - 2, 100 + h - 2)))
         self.assertEqual(window.cursor().shape(), Qt.CursorShape.ArrowCursor)
 
     def test_resize_emits_hint_and_new_size(self) -> None:
@@ -174,8 +183,11 @@ class IconInteractionTests(unittest.TestCase):
         w, h = window.width(), window.height()
         start = QPoint(100 + w - 2, 100 + h - 2)
         window.mousePressEvent(FakeEv((w - 2, h - 2), start))
-        self.assertEqual(hints, [ROTATION_HINT], "缩放一开始就要提示 Ctrl 旋转")
+        self.assertEqual(len(hints), 1, "缩放一开始就要给出提示")
+        self.assertIn(ROTATION_HINT, hints[0], "缩放提示必须包含 Ctrl 旋转指引")
         window.mouseMoveEvent(FakeEv((w - 2, h - 2), start + QPoint(20, 20)))
+        self.assertIn(ROTATION_HINT, hints[-1], "缩放过程中持续提示")
+        self.assertIn("84 px", hints[-1], "提示里要显示当前尺寸")
         window.mouseReleaseEvent(FakeEv((w - 2, h - 2), start + QPoint(20, 20)))
         self.assertEqual(len(sizes), 1)
         self.assertGreater(sizes[0], 64)
@@ -266,9 +278,10 @@ class RingInteractionTests(unittest.TestCase):
         sector = next(p for p in window._placements if p.shape == "ring_sector")
         rect, _ = window._content_rects(sector)
         start = window._origin + rect.center()
+        # 落点取远离圆环的空白处（3 个分类时每个扇形很宽，近处落点会命中邻居）
         window.mousePressEvent(FakeEv(rect.center(), start))
-        window.mouseMoveEvent(FakeEv(rect.center(), start + QPoint(400, 400)))
-        window.mouseReleaseEvent(FakeEv(rect.center(), start + QPoint(400, 400)))
+        window.mouseMoveEvent(FakeEv(rect.center(), start + QPoint(2000, 2000)))
+        window.mouseReleaseEvent(FakeEv(rect.center(), start + QPoint(2000, 2000)))
         self.assertEqual(drops, [(sector.cat_id, None)])
 
 
@@ -361,6 +374,224 @@ class MenuDismissTests(unittest.TestCase):
         watcher = self._watcher(FakeSource(True, True, QPoint(800, 800)))
         watcher._grace_until = 20.0
         self.assertFalse(watcher.poll_once(now=10.0))
+
+
+class WindowLikeResizeTests(unittest.TestCase):
+    """像普通窗口一样缩放：左右边只改宽、上下边只改高、四角两者都改（不按比例）。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication(sys.argv)
+
+    def _window(self, rotation: float = 0.0):
+        window = IconWindow(Cat("cat_a", "分类A"), FakeCache(), 64)
+        window.set_placement(100, 100, *icon_size(64))  # 外框 76×98，左上角 (100,100)
+        window.set_personal(64, rotation)
+        window.set_draggable(True)
+        self.addCleanup(window.close)
+        return window
+
+    def _drag(self, window, local: QPoint, delta: QPoint):
+        """按下 → 移动 → 松开；返回 ``(预览矩形, 图标区宽高)``。"""
+        previews, sizes, hints = [], [], []
+        window.set_geometry_callback(lambda cat, x, y, w, h: previews.append((x, y, w, h)))
+        window.size_changed.connect(lambda cat, w, h: sizes.append((w, h)))
+        window.operation_hint.connect(lambda text, pos: hints.append(text))
+        start = QPoint(100, 100) + local
+        window.mousePressEvent(FakeEv(local, start))
+        window.mouseMoveEvent(FakeEv(local, start + delta))
+        window.mouseReleaseEvent(FakeEv(local, start + delta))
+        return previews[-1], sizes[-1], hints[-2]
+
+    def test_right_edge_changes_width_only(self) -> None:
+        window = self._window()
+        preview, size, _ = self._drag(window, QPoint(74, 49), QPoint(20, 7))
+        self.assertEqual(size, (84, 64), "拖右边框：只有宽度变，鼠标的纵向位移不生效")
+        self.assertEqual(preview, (100, 100, 96, 98), "左边与上下都不动")
+
+    def test_left_edge_changes_width_only_and_keeps_right_edge(self) -> None:
+        window = self._window()
+        preview, size, _ = self._drag(window, QPoint(2, 49), QPoint(-20, 0))
+        self.assertEqual(size, (84, 64))
+        self.assertEqual(preview, (80, 100, 96, 98), "向左长：右边不动")
+
+    def test_top_edge_changes_height_only(self) -> None:
+        window = self._window()
+        preview, size, _ = self._drag(window, QPoint(38, 2), QPoint(9, -15))
+        self.assertEqual(size, (64, 79), "拖上边框：只有高度变")
+        self.assertEqual(preview, (100, 85, 76, 113), "向上长：下边不动")
+
+    def test_bottom_edge_changes_height_only(self) -> None:
+        window = self._window()
+        preview, size, _ = self._drag(window, QPoint(38, 96), QPoint(0, 10))
+        self.assertEqual(size, (64, 74))
+        self.assertEqual(preview, (100, 100, 76, 108))
+
+    def test_corner_changes_both_without_ratio(self) -> None:
+        window = self._window()
+        preview, size, hint = self._drag(window, QPoint(74, 2), QPoint(20, -10))
+        self.assertEqual(size, (84, 74), "右上角：向右长 20、向上长 10，各算各的")
+        self.assertEqual(preview, (100, 90, 96, 108))
+        from app.desktop_icons.icon_window import resize_hint_text
+        self.assertEqual(hint, resize_hint_text(84, 74))
+        self.assertIn("84 × 74 px", hint, "宽高不同时提示显示 宽 × 高")
+
+    def test_limits_stop_growth_and_shrink(self) -> None:
+        window = self._window()
+        _, size, _ = self._drag(window, QPoint(74, 49), QPoint(500, 0))
+        self.assertEqual(size[0], 128, "图标区最大 128：到限后不再放大")
+        preview, size, _ = self._drag(window, QPoint(74, 49), QPoint(-500, 0))
+        self.assertEqual(size[0], 32, "图标区最小 32：到限后不再缩小")
+        self.assertEqual(preview[0], 100, "拖右边框向左缩：左边不动")
+
+    def test_resize_is_rotation_aware(self) -> None:
+        """旋转过的图标：拖它在屏幕上的右边，宽度 / 高度的算法仍然成立。"""
+        window = self._window(rotation=90.0)
+        _, size, _ = self._drag(window, QPoint(74, 49), QPoint(20, 0))
+        self.assertEqual(size[0], 64)
+        self.assertGreater(size[1], 64, "旋转 90° 后，屏幕上的右边对应未旋转坐标系的另一条边")
+
+    def test_icon_size_changes_content_only(self) -> None:
+        """调"图标大小"：外框尺寸与图标区口径都不变，只换内容尺寸。"""
+        window = self._window()
+        self.assertEqual(window._image_area(), (64, 64))
+        window.set_personal(64, 0.0, 64, pad_px=16, content_px=40)
+        self.assertEqual((window.width(), window.height()), (76, 98), "外框不动（边距设置不参与几何）")
+        self.assertEqual(window._image_area(), (64, 64), "图标区口径不动")
+        self.assertEqual(window._content_px, 40, "内容尺寸 = 图标大小")
+
+    def test_font_size_never_grows_the_frame(self) -> None:
+        window = self._window()
+        base_label = window._content_rects()[1].height()
+        base_icon = window._content_rects()[0].height()
+        window.set_personal(64, 0.0, 64, font_px=20)
+        self.assertEqual(window._content_rects()[1].height(), base_label,
+                         "字号变大不许把文字行撑高（超出部分裁剪）")
+        self.assertEqual(window._content_rects()[0].height(), base_icon, "图标区也不动")
+        self.assertEqual((window.width(), window.height()), (76, 98), "外框高度不动")
+
+    def test_icon_is_always_centered_in_its_frame(self) -> None:
+        """拖边框改尺寸时，图片必须一直在边框正中间（水平、垂直都居中）。"""
+        window = self._window()
+        for width, height in ((76, 98), (120, 140), (200, 180), (76, 120)):
+            window.set_placement(100, 100, width, height)
+            icon_rect, label_rect = window._content_rects()
+            frame = window.rect()
+            self.assertLessEqual(abs(icon_rect.center().x() - frame.center().x()), 1,
+                                 f"{width}x{height}: 图片要水平居中")
+            self.assertLessEqual(abs(icon_rect.center().y() - frame.center().y()), 1,
+                                 f"{width}x{height}: 图片要垂直居中")
+            self.assertGreaterEqual(label_rect.bottom(), height - 2,
+                                    "文字行要贴边框底边，别把图片挤偏")
+
+    def test_icon_center_matches_frame_center_when_icon_is_big(self) -> None:
+        """图片比边框还大（会被裁掉）时，露出来的部分依然上下左右对称。"""
+        window = self._window()
+        window.set_placement(100, 100, 76, 98)
+        window.set_personal(64, 0.0, 128)          # 图标大小 128 > 边框 76×98
+        icon_rect, _label = window._content_rects()
+        frame = window.rect()
+        self.assertEqual(icon_rect.center(), frame.center())
+        self.assertEqual(icon_rect.top(), -icon_rect.bottom() + (frame.height() - 1),
+                         "上下裁掉的高度要一样（负坐标对称）")
+
+    @staticmethod
+    def _magenta_box(image) -> tuple[int, int, int, int]:
+        """位图里"纯品红"区域的包围盒（用一张纯色测试图量图片实际画到了哪）。"""
+        xs: list[int] = []
+        ys: list[int] = []
+        for y in range(image.height()):
+            for x in range(image.width()):
+                pixel = image.pixelColor(x, y)
+                if pixel.red() > 200 and pixel.blue() > 200 and pixel.green() < 60:
+                    xs.append(x)
+                    ys.append(y)
+        if not xs:
+            raise AssertionError("画面上找不到测试图：图片根本没画出来")
+        return min(xs), max(xs), min(ys), max(ys)
+
+    def test_centered_pixmap_keeps_physical_resolution(self) -> None:
+        """上屏采样必须是 1:1：64 逻辑像素在 125% 屏上要用 80 个真实像素画，不能放大。"""
+        from PySide6.QtGui import QColor
+
+        from app.desktop_icons.painting import centered_pixmap
+
+        source = QPixmap(512, 512)
+        source.fill(QColor("#FF00FF"))
+        for dpr in (1.0, 1.25, 1.5, 2.0):
+            with self.subTest(dpr=dpr):
+                target, pos = centered_pixmap(source, QRect(0, 0, 64, 64), dpr)
+                self.assertEqual(target.width(), int(round(64 * dpr)),
+                                 f"dpr={dpr}: 位图要备到 64×dpr 个物理像素")
+                self.assertAlmostEqual(target.devicePixelRatio(), dpr)
+                self.assertAlmostEqual(target.deviceIndependentSize().width(), 64.0)
+                self.assertEqual((pos.x(), pos.y()), (0, 0), "64 的盒子铺满时原地对齐")
+
+    def test_centered_pixmap_centers_non_square_source(self) -> None:
+        """非正方形图（如竖版照片）水平居中：左右间距相等。"""
+        from PySide6.QtGui import QColor
+
+        from app.desktop_icons.painting import centered_pixmap
+
+        source = QPixmap(512, 1024)
+        source.fill(QColor("#FF00FF"))
+        target, pos = centered_pixmap(source, QRect(10, 20, 100, 100), 1.25)
+        self.assertEqual(target.width(), target.height() // 2, "保持原始宽高比")
+        self.assertEqual(target.height(), 125, "高度方向铺满 100 逻辑像素 = 125 真实像素")
+        width = target.deviceIndependentSize().width()
+        left_gap = pos.x() - 10
+        right_gap = 100 - left_gap - width
+        self.assertLessEqual(abs(left_gap - right_gap), 1, "左右间距要相等")
+        self.assertEqual(pos.y(), 20)
+
+    def test_icon_image_draws_with_device_pixels(self) -> None:
+        """整条绘制链路：125% 屏上拿到的位图宽度不能小于上屏物理像素数。"""
+        from PySide6.QtGui import QColor
+
+        window = self._window()
+        window.set_placement(100, 100, 104, 101)
+        window.set_personal(92, 0.0, 67)
+        high_res = QPixmap(230, 230)
+        high_res.fill(QColor("#FF00FF"))
+        window.set_icon(high_res)
+        window.devicePixelRatioF = lambda: 1.25  # 模拟 125% 屏
+        image = window.grab().toImage()
+        left, right, _top, _bottom = self._magenta_box(image)
+        drawn = right - left + 1
+        self.assertEqual(drawn, 64, "图标大小 64 就占 64 逻辑像素")
+        self.assertLessEqual(abs(left - (image.width() - 1 - right)), 1, "左右间距仍要相等")
+
+    def test_high_dpi_pixmap_is_drawn_centered(self) -> None:
+        """各种缩放比例下给的位图：图片左右间距必须相等。
+
+        ``QIcon(path).pixmap(size)`` 在 125% / 150% / 200% 缩放下返回的是
+        dpr=1.25 / 1.5 / 2.0 的位图，``scaled()`` 会把这个比例带到绘制上，Qt
+        于是把图缩小、锚在盒子左上角，用户看到的就是"上传的图片在框里歪、
+        右边留一大块空白"。所以每种 dpr 都必须归一化后再画。
+        """
+        from PySide6.QtGui import QColor
+
+        for dpr in (1.25, 1.5, 1.75, 2.0):
+            with self.subTest(dpr=dpr):
+                window = self._window()
+                window.set_placement(100, 100, 104, 101)
+                window.set_personal(92, 0.0, 67)
+                pixmap = QPixmap(int(round(92 * dpr)), int(round(92 * dpr)))
+                pixmap.fill(QColor("#FF00FF"))
+                pixmap.setDevicePixelRatio(dpr)
+                window.set_icon(pixmap)
+                self.assertAlmostEqual(window._pixmap.devicePixelRatio(), 1.0,
+                                       msg="进绘制前必须把位图归一化成 dpr=1")
+
+                image = window.grab().toImage()
+                left, right, top, bottom = self._magenta_box(image)
+                self.assertLessEqual(
+                    abs(left - (image.width() - 1 - right)), 1,
+                    f"dpr={dpr}: 左右间距要相等：左 {left} / 右 {image.width() - 1 - right}")
+                self.assertLessEqual(
+                    abs(top - (image.height() - 1 - bottom)), 1,
+                    f"dpr={dpr}: 上下间距要相等：上 {top} / 下 {image.height() - 1 - bottom}")
+                self.assertEqual(right - left + 1, 64, f"dpr={dpr}: 图标大小 64 就要画成 64 像素宽")
 
 
 class SyncRepaintTests(unittest.TestCase):

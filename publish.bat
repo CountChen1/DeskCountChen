@@ -52,7 +52,7 @@ echo （名字建议 DeskCountChen，不要勾选 README / license / gitignore），
 echo 然后把仓库地址粘贴到下面。
 echo.
 set "URL="
-set /p "URL=仓库地址（如 https://github.com/CountChen/DeskCountChen.git）："
+set /p "URL=仓库地址（如 https://github.com/CountChen1/DeskCountChen.git）："
 if "!URL!"=="" (
     echo [X] 未输入地址，取消发布
     goto :fail

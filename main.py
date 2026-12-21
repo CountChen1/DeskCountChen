@@ -35,6 +35,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 from app import brand, paths, single_instance
 from app.config import DRAG_THRESHOLD_PX, AppConfig
+from app.i18n import install_qt_translator
 from app.win32 import window_ops
 
 LOG_MAX_BYTES = 512 * 1024
@@ -147,6 +148,8 @@ def main(argv: list[str]) -> int:
     app.setQuitOnLastWindowClosed(False)  # 托盘常驻；窗口只隐藏不关闭
     # 面板条目拖拽阈值固定 4px：全局设置让 QListView 原生拖拽与需求一致
     QApplication.setStartDragDistance(DRAG_THRESHOLD_PX)
+    # Qt 自带对话框（取色框等）切换为中文；失败只记日志，不影响启动
+    install_qt_translator(app)
 
     # 数据根必须在构造 controller 之前注入（controller 构造里就会用 DATA_ROOT）
     _apply_data_root()

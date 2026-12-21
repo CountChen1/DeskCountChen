@@ -2,7 +2,7 @@
 
 ## 背景（为什么加这条防线）
 
-``E:\\快捷方式SAO`` 是用户自己的分类数据根，v1.4 测试期的某次运行之后，该目录
+``D:\\IconData`` 是用户自己的分类数据根，v1.4 测试期的某次运行之后，该目录
 **根下**出现了 6 个 ``启动-*.lnk``（与 ``%USERPROFILE%\\DeskCountChen\\.launchers``
 里那 6 个 sha256 逐字节相同）。那几个文件不是本仓库任何代码路径写出来的
 （全历史 ``git grep`` 没有任何一处把 ``DATA_ROOT`` 当 ``launcher_dir``），
@@ -128,7 +128,7 @@ class ForbiddenLauncherDirTests(LauncherDirGuardTestBase):
     """三类必须拒绝的落点。"""
 
     def test_data_root_is_rejected(self) -> None:
-        """``launcher_dir == DATA_ROOT`` → 拒绝（正是 E:\\快捷方式SAO 那种情形）。"""
+        """``launcher_dir == DATA_ROOT`` → 拒绝（正是 D:\\IconData 那种情形）。"""
         mgr = self.make_manager(self.data_root)
         self.assertTrue(mgr.launcher_dir_blocked_reason())
         self.assertIsNone(mgr._target_dir())          # noqa: SLF001 - 直接验内部落点

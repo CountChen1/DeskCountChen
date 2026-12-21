@@ -31,12 +31,21 @@ import logging
 import shutil
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QPoint, QRect, QTimer
-from PySide6.QtGui import QCursor, QIcon
-from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox, QSystemTrayIcon
+from PySide6.QtCore import QObject, QPoint, QRect, Qt, QTimer
+from PySide6.QtGui import QCursor, QIcon, QImage
+from PySide6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QFileDialog,
+    QInputDialog,
+    QMessageBox,
+    QSystemTrayIcon,
+)
 
-from app import brand, paths
+from app import brand, category_ops, paths
 from app.config import AppConfig, CategoryConfig
+from app.desktop_icons import capacity as desktop_capacity
+from app.desktop_icons.icon_editor import MAX_SOURCE_PX, IconEditorDialog
 from app.desktop_icons.overlay import DesktopIconOverlay
 from app.desktop_shortcuts import DesktopShortcutManager
 from app.folder_model import Entry, FolderModel
@@ -161,7 +170,14 @@ class AppController(QObject):
             logger.warning("扫描数据根目录失败 %s: %s", paths.DATA_ROOT, exc)
             existing = set()
         registered = {c.dir for c in self.cfg.categories}
+        # 绝对路径登记过的文件夹，启动扫描时不能再按"同名目录"登记一遍
+        # （否则会出现两个指向同一文件夹的图标）
+        registered_keys = category_ops.registered_folder_keys(self.cfg.categories, paths.DATA_ROOT)
         for dir_name in sorted(existing - registered):
+            key = category_ops.folder_key(paths.DATA_ROOT / dir_name)
+            if key is not None and key in registered_keys:
+                logger.info("跳过已登记文件夹（已有绝对路径分类）: %s", dir_name)
+                continue
             if self.cfg.app.is_dir_excluded(dir_name):
                 logger.info("跳过目录（在 category_exclude 名单里）: %s", dir_name)
                 continue
@@ -231,7 +247,9 @@ class AppController(QObject):
 
     def _dispatch_tray(self, action: str, cat_id: str | None = None) -> None:
         """托盘菜单动作分发（分类级动作带 cat_id，全局动作不带）。"""
-        if action == menus.TRAY_ACTION_NEW_CATEGORY:
+        if action == menus.TRAY_ACTION_NEW_ICON:
+            self._new_icon_from_path()
+        elif action == menus.TRAY_ACTION_NEW_CATEGORY:
             self._new_category()
         elif action == menus.TRAY_ACTION_OPEN_DATA_DIR:
             window_ops.shell_open(paths.DATA_ROOT)
@@ -248,6 +266,37 @@ class AppController(QObject):
             self.app.quit()
         elif cat_id:
             self._category_action(cat_id, action)
+
+    def _new_icon_from_path(self) -> None:
+        """托盘「新建图标指向路径…」：先浏览已有文件夹，确定后登记成图标。
+
+        和图标右键浮窗里的「新增图标指向路径…」是同一件事、同一套容量口径：
+        圆环 8 个位置满了就提示并中止，横竖条放不下会自动加一排，永不拦。
+        """
+        try:
+            blocked = self._desktop_ring_blocked()
+        except Exception as exc:  # noqa: BLE001 - 容量判断失败不该挡住新增
+            logger.debug("容量判断失败，按可新增处理: %s", exc)
+            blocked = False
+        if blocked:
+            QMessageBox.information(
+                None, brand.PRODUCT_NAME, desktop_capacity.RING_FULL_MESSAGE
+            )
+            return
+        path = QFileDialog.getExistingDirectory(None, "选择图标指向的文件夹", "")
+        if not path:
+            logger.info("托盘新建图标：用户取消了文件夹选择")
+            return
+        logger.info("托盘新建图标指向: %s", path)
+        self.add_category_from_path(path)
+
+    def _desktop_ring_blocked(self) -> bool:
+        """圆环已满（托盘新增图标前用）；桌面图标层没起来时按可新增处理。"""
+        overlay = getattr(self, "desktop_icons", None)
+        config = getattr(overlay, "config", None)
+        if overlay is None or config is None:
+            return False
+        return desktop_capacity.ring_add_blocked(config, self.cfg.categories)
 
     def _new_category(self) -> None:
         name, ok = QInputDialog.getText(None, "新建分类", "分类名称（将创建同名文件夹）：")
@@ -289,8 +338,13 @@ class AppController(QObject):
             if overlay.start():
                 overlay.icon_pressed.connect(self.on_icon_pressed)
                 overlay.icon_clicked.connect(self.on_icon_clicked)
+                overlay.icon_image_edit_requested.connect(self.edit_category_image)
+                overlay.icon_image_reset_requested.connect(self.reset_category_image)
+                overlay.category_rename_requested.connect(self.rename_category_to)
+                overlay.category_delete_requested.connect(self.delete_category)
+                overlay.category_add_requested.connect(self.add_category_from_path)
                 self.desktop_icons = overlay
-                logger.info("桌面图标层已装配：%d 个图标", len(overlay.windows))
+                logger.info("桌面图标层已装配：%d 个图标", overlay.icon_count())
             else:
                 overlay.stop()
                 logger.warning("桌面图标层启动失败，已关闭（托盘/面板不受影响）")
@@ -505,18 +559,91 @@ class AppController(QObject):
             self._show_category(cat)
 
     def _rename_category(self, cat: CategoryConfig) -> None:
-        text, ok = QInputDialog.getText(None, "重命名", "新的显示名称：", text=cat.label)
+        text, ok = QInputDialog.getText(
+            None, "重命名", "新的显示名称（指向的文件夹会同步改成同名）：", text=cat.label
+        )
         if not ok:
             return
-        new_label = text.strip()[:20]
-        if not new_label or new_label == cat.label:
+        self.rename_category_to(cat.id, text)
+
+    def rename_category_to(self, cat_id: str, new_label: str) -> None:
+        """右键浮窗「重命名」：改显示名，并同步把指向的文件夹改成同名。"""
+        cat = self.cfg.find(str(cat_id or ""))
+        if cat is None:
             return
-        cat.label = new_label
+        label = str(new_label or "").strip()[:20]
+        if not label or label == cat.label:
+            return
+        old_dir = cat.dir
+        cat.label = label
         cat.sanitize()
+        note = ""
+        try:
+            new_dir, note = category_ops.rename_category_dir(cat.dir, paths.DATA_ROOT, cat.label)
+        except OSError as exc:
+            logger.warning("分类文件夹改名失败（只改显示名）: %s", exc)
+            new_dir, note = cat.dir, f"文件夹改名失败（可能被占用或没有权限）：{exc}"
+        if new_dir != old_dir:
+            stale = self.folder_models.pop(cat.id, None)
+            if stale is not None:
+                stale.stop_watch()
+            try:
+                self.icon_cache.invalidate_dir(
+                    category_ops.resolve_category_dir(old_dir, paths.DATA_ROOT)
+                )
+            except Exception:  # noqa: BLE001 - 缓存失效失败不影响改名结果
+                pass
+            cat.dir = new_dir
+            logger.info("分类文件夹同步改名: %s → %s", old_dir, new_dir)
         logger.info("分类重命名: %s → %s", cat.dir, cat.label)
         self._after_categories_changed()
         if self.panel is not None and self.active_cat_id == cat.id:
             self.close_panel()
+        if note:
+            QMessageBox.information(None, brand.PRODUCT_NAME, note)
+
+    def delete_category(self, cat_id: str) -> None:
+        """右键浮窗「删除当前图标」= 摘掉这个图标和边框（保留文件夹、不是隐藏）。"""
+        cat = self.cfg.find(str(cat_id or ""))
+        if cat is None:
+            return
+        if len(self.cfg.categories) <= 1:
+            logger.warning("拒绝删除唯一分类（会没有桌面入口）: %s", cat.label)
+            return
+        if self.panel is not None and self.active_cat_id == cat.id:
+            self.close_panel()
+        fm = self.folder_models.pop(cat.id, None)
+        if fm is not None:
+            fm.stop_watch()
+        self.cfg.remove_category(cat.id)
+        logger.info("删除图标（文件夹保留）: label=%s dir=%s", cat.label, cat.dir)
+        self._after_categories_changed()
+
+    def add_category_from_path(self, path: str) -> None:
+        """右键浮窗「新增图标指向路径」：把任意文件夹登记成一个新图标。"""
+        try:
+            folder = Path(str(path or "")).expanduser()
+        except (OSError, ValueError):
+            folder = Path("")
+        if not str(path or "").strip() or not folder.is_dir():
+            QMessageBox.warning(
+                None, brand.PRODUCT_NAME, f"这个文件夹不存在或不可访问：{path}"
+            )
+            return
+        try:
+            folder = folder.resolve()
+        except OSError:
+            pass
+        same = category_ops.find_registered(self.cfg.categories, paths.DATA_ROOT, folder)
+        if same is not None:
+            QMessageBox.information(
+                None, brand.PRODUCT_NAME, f"这个文件夹已经有一个图标了：{same.label}"
+            )
+            return
+        label = (folder.name or "分类")[:20]
+        cat = self.cfg.add_category(str(folder), label)
+        logger.info("新增图标指向路径: %s (%s)", folder, cat.id)
+        self._after_categories_changed()
 
     def _hide_category(self, cat: CategoryConfig) -> None:
         """隐藏分类 = 删除启动器 .lnk（分类与面板仍可从托盘访问）。"""
@@ -564,6 +691,47 @@ class AppController(QObject):
         self._after_categories_changed()
         if self.panel is not None and self.active_cat_id == cat_id:
             self.close_panel()
+
+    # -- 桌面图标右键浮窗：自定义图标图片 --------------------------------------
+
+    def edit_category_image(self, cat_id: str, source_path: str) -> None:
+        """「选择图片并编辑」：在编辑器里裁剪 / 缩放 / 旋转，保存后即成为该分类图标。"""
+        cat = self.cfg.find(cat_id)
+        if cat is None:
+            return
+        image = QImage(source_path) if source_path and Path(source_path).is_file() else QImage()
+        if image.isNull():
+            QMessageBox.warning(None, brand.PRODUCT_NAME, "无法读取这张图片，请换一张再试。")
+            return
+        if max(image.width(), image.height()) > MAX_SOURCE_PX:
+            image = image.scaled(MAX_SOURCE_PX, MAX_SOURCE_PX,
+                                 Qt.AspectRatioMode.KeepAspectRatio,
+                                 Qt.TransformationMode.SmoothTransformation)
+        image = image.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+        dialog = IconEditorDialog(image, f"编辑图标：{cat.label}")
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        result = dialog.result_image()
+        if result is None:
+            QMessageBox.warning(None, brand.PRODUCT_NAME, "图标渲染失败，没有保存。")
+            return
+        paths.ICONS_DIR.mkdir(parents=True, exist_ok=True)
+        dest = paths.ICONS_DIR / f"{cat.id}.png"
+        if not result.save(str(dest), "PNG"):
+            QMessageBox.warning(None, brand.PRODUCT_NAME, f"图标保存失败：{dest}")
+            return
+        cat.image = str(dest)
+        self.icon_cache.invalidate_dir(dest.parent)
+        logger.info("分类图标已更新: %s -> %s", cat.label, dest)
+        self._after_categories_changed()
+
+    def reset_category_image(self, cat_id: str) -> None:
+        """「恢复默认图标」：清掉自定义图片，回到内置图标。"""
+        cat = self.cfg.find(cat_id)
+        if cat is None or not cat.image:
+            return
+        cat.image = ""
+        self._after_categories_changed()
 
     # -- 全局设置（v1.5）：把一个分类的皮肤复制到所有分类 --------------------
 
@@ -621,6 +789,10 @@ class AppController(QObject):
     def _launch_entry(self, entry: Entry) -> None:
         """启动条目：交给系统 Shell；失效快捷方式 → Windows 原生错误框。
         不预检、不提示、不灰显、不隐藏。"""
+        try:
+            logger.info("启动条目: %s → %s", getattr(entry, "name", "?"), entry.path)
+        except Exception:  # noqa: BLE001
+            pass
         window_ops.shell_open(entry.path)
 
     def _on_open_folder(self, cat_id: str) -> None:

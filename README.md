@@ -7,7 +7,7 @@
 图标唤起，点击图标即可启动对应程序。
 
 - 作者：**CountChen**
-- 版本：**2.0.0**（原名 DesktopBox，2.0 起更名为 Desk CountChen）
+- 版本：**3.0.0**（原名 DesktopBox，2.0 起更名为 Desk Count Chen；3.0.0 为桌面图标外观改版）
 - 平台：Windows 10 / 11（x64）
 - 许可：**Apache-2.0**
 

@@ -101,24 +101,50 @@ class ModeTests(unittest.TestCase):
         placed = compute(cfg, CATS, [PRIMARY])
         self.assertEqual(_positions(placed), {"cat_a": (120, 96), "cat_b": (480, 320)})
 
-    def test_row_mode_uses_all_slots_and_keeps_gap(self) -> None:
+    def test_row_mode_skips_deleted_slot_so_icons_compact(self) -> None:
+        """删除后的空位（cat_id=None）不占坑：后面的图标直接补上去。"""
         cfg = _config(MODE_ROW, slots=[
             _slot(0, "cat_a", 999, 999), _slot(1, None), _slot(2, "cat_c", 111, 111),
         ])
         placed = compute(cfg, CATS, [PRIMARY])
         self.assertEqual([p.cat_id for p in placed], ["cat_a", "cat_c"])
         step = placed[1].x - placed[0].x
-        self.assertEqual(step, 2 * (placed[0].w + 12), "空位被压缩")
+        self.assertEqual(step, placed[0].w + 12, "空位应被压缩，图标紧挨着排")
         self.assertEqual(placed[0].y, placed[1].y)
 
-    def test_column_mode_uses_all_slots_and_keeps_gap(self) -> None:
+    def test_column_mode_skips_deleted_slot_so_icons_compact(self) -> None:
+        """竖向同理：删除的槽位不留空，下面的图标往上补。"""
         cfg = _config(MODE_COLUMN, slots=[
             _slot(0, "cat_a"), _slot(1, None), _slot(2, "cat_c"),
         ])
         placed = compute(cfg, CATS, [PRIMARY])
         step = placed[1].y - placed[0].y
-        self.assertEqual(step, 2 * (placed[0].h + 12), "空位被压缩")
+        self.assertEqual(step, placed[0].h + 12, "空位应被压缩，图标紧挨着排")
         self.assertEqual(placed[0].x, placed[1].x)
+
+    def test_switch_layout_after_delete_leaves_no_hole(self) -> None:
+        """删掉中间图标后横竖来回切，都不得留下空洞。"""
+        cfg = _config(MODE_ROW, slots=[
+            _slot(0, "cat_a"), _slot(1, "cat_b"), _slot(2, "cat_c"),
+        ])
+        cfg.sync_categories(CATS, PRIMARY.geometry())
+        first = compute(cfg, CATS, [PRIMARY])
+        gap = first[1].x - first[0].x
+        self.assertEqual(gap, first[0].w + 12)
+
+        # 删掉中间的 cat_b：槽位置空（与真实删除流程一致）
+        cfg.sync_categories([Cat("cat_a"), Cat("cat_c")], PRIMARY.geometry())
+        cats = [Cat("cat_a"), Cat("cat_c")]
+        for mode in (MODE_COLUMN, MODE_ROW, MODE_COLUMN, MODE_ROW):
+            cfg.mode = mode
+            placed = compute(cfg, cats, [PRIMARY])
+            self.assertEqual([p.cat_id for p in placed], ["cat_a", "cat_c"])
+            if mode == MODE_ROW:
+                self.assertEqual(placed[1].x - placed[0].x, placed[0].w + 12,
+                                 "横向布局留了空洞")
+            else:
+                self.assertEqual(placed[1].y - placed[0].y, placed[0].h + 12,
+                                 "竖向布局留了空洞")
 
     def test_ring_mode_distributes_by_slot_index(self) -> None:
         cfg = _config(MODE_RING, slots=[_slot(i, cat.id) for i, cat in enumerate(CATS)])

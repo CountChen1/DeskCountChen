@@ -552,6 +552,22 @@ def _category_ids(categories: Iterable[Any]) -> set[str]:
     return {cid for cid in (_cat_id(c) for c in categories) if cid}
 
 
+def band_slots(
+    slots: Sequence[Any],
+    categories: Iterable[Any],
+) -> tuple[list[Any], set[str]]:
+    """横条 / 竖条参与排布的槽位 + 现有分类 id 集合。
+
+    删除图标后的空位（``cat_id`` 为空或分类已不存在）**不占坑**：后面的图标
+    直接补上去，切换布局时不留下一个看不见的空洞。隐藏位仍然占坑——它只是
+    "暂时不画"，恢复后应该回到原来的位置。
+    """
+    ids = _category_ids(categories)
+    ordered = sorted(slots, key=lambda s: int(getattr(s, "index", 0) or 0))
+    kept = [s for s in ordered if getattr(s, "cat_id", None) in ids]
+    return kept, ids
+
+
 def occupied_slots(
     slots: Sequence[Any],
     categories: Iterable[Any],
@@ -828,13 +844,14 @@ def compute_row(
     gap: int = DEFAULT_GAP_PX,
     bands: Sequence[Any] = (),
 ) -> list[PlacedIcon]:
-    """横向长条：全槽位（含空位）等宽占位，空位留白不压缩；整体居中靠下。
+    """横向长条：只给"还有图标"的槽位占位，删除后的空位直接跳过不压缩；
+    隐藏位仍占坑（恢复后回原位）。整体居中靠下。
 
     超屏时整组自适应收缩（先压间距、再等比缩小图标），绝不逐图标 clamp 到同一边界。
     ``bands``：桌面挂件带（逻辑坐标），整组压到时就近平移挪开。
     """
     ax, ay, aw, ah = as_rect(avail)
-    ordered = sorted(slots, key=lambda s: int(getattr(s, "index", 0) or 0))
+    ordered, ids = band_slots(slots, categories)
     n = len(ordered)
     if n == 0:
         return []
@@ -844,7 +861,7 @@ def compute_row(
     wrapped = _split_lines(sizes, aw, ah, gap, horizontal=True)
     if wrapped is not None:
         return _place_rows(ordered, sizes, wrapped, (ax, ay, aw, ah), gap,
-                           default_px, _category_ids(categories), bands)
+                           default_px, ids, bands)
     total_w = sum(pair[0] for pair in sizes) + (n - 1) * gap
     max_h = max(pair[1] for pair in sizes)
     actual_gap = gap
@@ -875,7 +892,6 @@ def compute_row(
     start_x, base_y = avoid_bands_rect(
         start_x, base_y, total_w, max_h, (ax, ay, aw, ah), bands
     )
-    ids = _category_ids(categories)
     result: list[PlacedIcon] = []
     cursor_x = start_x
     for k, slot in enumerate(ordered):
@@ -903,13 +919,14 @@ def compute_column(
     gap: int = DEFAULT_GAP_PX,
     bands: Sequence[Any] = (),
 ) -> list[PlacedIcon]:
-    """竖向长条：全槽位（含空位）等高占位，空位留白不压缩；整体居中靠右。
+    """竖向长条：只给"还有图标"的槽位占位，删除后的空位直接跳过不压缩；
+    隐藏位仍占坑（恢复后回原位）。整体居中靠右。
 
     超屏时与 row 同款整组自适应收缩，保持单列陈列与槽位顺序。
     ``bands``：桌面挂件带（逻辑坐标），整组压到时就近平移挪开。
     """
     ax, ay, aw, ah = as_rect(avail)
-    ordered = sorted(slots, key=lambda s: int(getattr(s, "index", 0) or 0))
+    ordered, ids = band_slots(slots, categories)
     n = len(ordered)
     if n == 0:
         return []
@@ -919,7 +936,7 @@ def compute_column(
     wrapped = _split_lines(sizes, ah, aw, gap, horizontal=False)
     if wrapped is not None:
         return _place_columns(ordered, sizes, wrapped, (ax, ay, aw, ah), gap,
-                              default_px, _category_ids(categories), bands)
+                              default_px, ids, bands)
     total_h = sum(pair[1] for pair in sizes) + (n - 1) * gap
     max_w = max(pair[0] for pair in sizes)
     actual_gap = gap
@@ -949,7 +966,6 @@ def compute_column(
     base_x, start_y = avoid_bands_rect(
         base_x, start_y, max_w, total_h, (ax, ay, aw, ah), bands
     )
-    ids = _category_ids(categories)
     result: list[PlacedIcon] = []
     cursor_y = start_y
     for k, slot in enumerate(ordered):

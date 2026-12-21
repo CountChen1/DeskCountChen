@@ -1430,9 +1430,17 @@ class DesktopIconOverlay(QObject):
                 changes["font_px"] = int(font)
             self.config.set_icon_metrics(cat_id, apply_all=apply_all, **changes)
         self._schedule_save()
-        if apply_all or self.config.mode == MODE_RING:
+        if self.config.mode == MODE_RING:
             # 圆环的内容参数随 PlacedIcon 交给宿主窗口，必须重排一遍
             self.apply_layout()
+            return
+        if apply_all:
+            # 「应用至全局」只把内容参数推给每个窗口，绝不重排：一旦重排，摆好的
+            # 图标位置会按基准位置重算，图标一变大就被"挪位"（用户实测反馈）。
+            for slot in list(self.config.slots):
+                cat = str(getattr(slot, "cat_id", "") or "")
+                if cat:
+                    self._sync_icon_metrics(cat)
             return
         self._sync_icon_metrics(cat_id)
 

@@ -192,6 +192,38 @@ class BorderSectionTests(_Base):
             self.assertIsNone(overlay.config.icon_border_color(cat.id))
 
 
+class IconMetricsKeepsPositionsTests(_Base):
+    """「图标大小 / 文字大小」+「应用至全局」：只改内容，绝不移动摆好的图标。"""
+
+    def _arrange(self, overlay: DesktopIconOverlay) -> dict[str, tuple[int, int, int, int]]:
+        """模拟用户把图标逐个拖开（落盘 offset），再确认一次重排。"""
+        for index, slot in enumerate(overlay.config.slots):
+            slot.offset_x = -30 * index
+            slot.offset_y = 18
+            slot.has_offset = True
+        overlay.apply_layout()
+        return self._positions(overlay)
+
+    def test_icon_size_apply_all_never_relayouts(self) -> None:
+        overlay = self._overlay(MODE_ROW)
+        arranged = self._arrange(overlay)
+        calls: list[int] = []
+        real = overlay.apply_layout
+        overlay.apply_layout = lambda: (calls.append(1), real())[1]  # noqa: SLF001
+        overlay.set_icon_metrics("cat_a", {"icon_px": 128, "apply_all": True})
+        self.assertEqual(calls, [], "改图标大小不该触发整组重排")
+        self.assertEqual(self._positions(overlay), arranged, "摆好的位置被挪动了")
+        for slot in overlay.config.slots:
+            self.assertEqual(slot.content_px, 128, "全局都该跟着变大小")
+
+    def test_font_size_apply_all_never_relayouts(self) -> None:
+        overlay = self._overlay(MODE_COLUMN)
+        arranged = self._arrange(overlay)
+        overlay.set_icon_metrics("cat_a", {"font_px": 20, "apply_all": True})
+        self.assertEqual(self._positions(overlay), arranged, "改文字大小不该挪位置")
+        self.assertEqual(overlay.windows["cat_a"]._font_px, 20)
+
+
 class ColumnResizeKeepsNeighborsTests(_Base):
     def test_taller_icon_does_not_push_neighbors(self) -> None:
         overlay = self._overlay(MODE_COLUMN)

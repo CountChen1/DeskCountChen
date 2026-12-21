@@ -23,9 +23,12 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable
 
-from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QGuiApplication, QKeyEvent
+from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QGuiApplication, QKeyEvent, QMouseEvent
 from PySide6.QtWidgets import (
+    QAbstractButton,
+    QAbstractSlider,
+    QApplication,
     QCheckBox,
     QFrame,
     QHBoxLayout,
@@ -63,6 +66,9 @@ logger = logging.getLogger(__name__)
 PANEL_WIDTH = 400
 # 右键设置浮窗与被调图标之间留的空隙（逻辑像素）
 POPUP_GAP_PX = 12
+# 左键长按多久才开始拖面板（毫秒）。低于这个时长的点击照常交给按钮/输入框，
+# 滑块这种"按下就跳值"的控件仍然拖自己的拇指。
+DRAG_LONG_PRESS_MS = 350
 
 _BTN_QSS = """
 QPushButton {
@@ -156,6 +162,19 @@ class IconQuickSettings(QWidget):
         self.warn_handler: Callable[[str], None] | None = None
         self._syncing = False
         self._slider_labels: dict[QSlider, QLabel] = {}
+        # 左键长按面板任意位置拖动整个浮窗（见 _setup_dragging）
+        self._dragging = False
+        self._press_global: QPoint | None = None
+        self._press_widget: QWidget | None = None
+        # 本次按下是否已被判定为"不是长按"（拖滑块 / 选文字）；防止计时器
+        # 恰好卡在阈值上还触发一次拖动
+        self._press_cancelled = False
+        self._drag_origin_global = QPoint()
+        self._drag_origin_pos = QPoint()
+        self._long_press = QTimer(self)
+        self._long_press.setSingleShot(True)
+        self._long_press.setInterval(DRAG_LONG_PRESS_MS)
+        self._long_press.timeout.connect(self._on_long_press)
         self.setWindowTitle("图标设置")
         self.setStyleSheet(_PANEL_QSS)
         self.setFixedWidth(PANEL_WIDTH)
@@ -166,17 +185,46 @@ class IconQuickSettings(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(panel)
         self._body = QVBoxLayout(panel)
-        self._body.setContentsMargins(14, 12, 14, 12)
-        self._body.setSpacing(8)
+        # 精简：内边距与行距都收一点，同样的内容整体更矮
+        self._body.setContentsMargins(12, 10, 12, 10)
+        self._body.setSpacing(6)
         body = self._body
 
-        title = QLabel(cat_label or "图标设置")
-        title.setObjectName("title")
-        body.addWidget(title)
+        # -- 第一行：分类名称（点右边「重命名」后原地变输入框） ------------------
+        name_row = QHBoxLayout()
+        name_row.setSpacing(6)
+        self._name_label = QLabel(cat_label or "图标设置")
+        self._name_label.setObjectName("title")
+        name_row.addWidget(self._name_label, 1)
+        self._rename_edit = QLineEdit(cat_label or "")
+        self._rename_edit.setMaxLength(20)
+        self._rename_edit.setStyleSheet(_EDIT_QSS)
+        self._rename_edit.setToolTip("改完点右边的「保存重命名」")
+        self._rename_edit.setVisible(False)
+        self._rename_edit.returnPressed.connect(self._rename_category)
+        name_row.addWidget(self._rename_edit, 1)
+        self._rename_btn = QPushButton("重命名")
+        self._rename_btn.setToolTip(
+            "点一下：左边的名字原地变成输入框（保留原来的字，自己改）；"
+            "改完点「保存重命名」。图标下方文字与指向的文件夹会一起改"
+        )
+        self._rename_btn.setStyleSheet(_BTN_QSS)
+        self._rename_btn.clicked.connect(self._on_rename_clicked)
+        name_row.addWidget(self._rename_btn)
+        body.addLayout(name_row)
         slot = config.slot_for(self._cat_id)
 
-        # -- 布局 -------------------------------------------------------------
-        body.addWidget(self._section("布局（切换后图标与边框尺寸恢复默认）"))
+        # -- 布局（「锁定布局」按钮就在标题行右边） -----------------------------
+        lock_btn = QPushButton("锁定布局")
+        lock_btn.setCheckable(True)
+        lock_btn.setChecked(bool(getattr(config, "layout_locked", False)))
+        lock_btn.setToolTip("锁定后禁止拖动与缩放图标，位置保持不变")
+        lock_btn.setStyleSheet(_BTN_QSS)
+        lock_btn.clicked.connect(self._on_lock_toggled)
+        body.addLayout(
+            self._section_row("布局（切换后图标与边框尺寸恢复默认）", [lock_btn])
+        )
+
         mode_row = QHBoxLayout()
         mode_row.setSpacing(6)
         current_mode = str(getattr(config, "mode", ""))
@@ -193,28 +241,15 @@ class IconQuickSettings(QWidget):
             mode_row.addWidget(btn)
         body.addLayout(mode_row)
 
-        lock_btn = QPushButton("锁定布局（禁止拖动与缩放，不改变位置）")
-        lock_btn.setCheckable(True)
-        lock_btn.setChecked(bool(getattr(config, "layout_locked", False)))
-        lock_btn.setStyleSheet(_BTN_QSS)
-        lock_btn.clicked.connect(self._on_lock_toggled)
-        body.addWidget(lock_btn)
-
-        # -- 图标图片 -----------------------------------------------------------
-        body.addWidget(self._section("图标图片"))
-        image_row = QHBoxLayout()
-        image_row.setSpacing(6)
-        pick = QPushButton("选择图片并编辑…")
+        # -- 图标图片（两个按钮跟在标题行右边） ----------------------------------
+        pick = QPushButton("选择图片")
         pick.setToolTip("选一张图片，裁剪 / 放大缩小 / 旋转后保存，即成为这个分类的图标")
         pick.setStyleSheet(_BTN_QSS)
         pick.clicked.connect(self._choose_image)
-        image_row.addWidget(pick)
         reset_image = QPushButton("恢复默认图标")
         reset_image.setStyleSheet(_BTN_QSS)
         reset_image.clicked.connect(self._reset_image)
-        image_row.addWidget(reset_image)
-        body.addLayout(image_row)
-
+        body.addLayout(self._section_row("图标图片", [pick, reset_image]))
         # -- 图标大小 / 文字大小 -------------------------------------------------
         body.addWidget(self._section("图标大小、文字大小（只改内容，不改边框）"))
         content_now = slot_content(slot, int(getattr(config, "icon_px", DEFAULT_ICON_PX) or DEFAULT_ICON_PX))
@@ -238,10 +273,6 @@ class IconQuickSettings(QWidget):
             "图标下方文字大小", FONT_MIN_PX, FONT_MAX_PX, font_now, self._on_font_changed
         )
         self._font_slider.setToolTip("只改文字字号，边框高度不变；超出文字行的部分自动裁掉。")
-        reset_metrics = QPushButton("图标大小与文字恢复默认")
-        reset_metrics.setStyleSheet(_BTN_QSS)
-        reset_metrics.clicked.connect(self._reset_metrics)
-        body.addWidget(reset_metrics, 0, Qt.AlignmentFlag.AlignLeft)
 
         # -- 图标透明度（只作用于图标图片，与下面的背景透明度无关）----------------
         self._icon_opacity_slider = self._slider_row(
@@ -253,12 +284,16 @@ class IconQuickSettings(QWidget):
             "不改背景、不改文字"
         )
 
-        # -- 图标背景 -----------------------------------------------------------
-        body.addWidget(self._section("图标背景"))
+        # 恢复默认放在透明度之后（用户指定的顺序）
+        reset_metrics = QPushButton("图标大小与文字恢复默认")
+        reset_metrics.setStyleSheet(_BTN_QSS)
+        reset_metrics.clicked.connect(self._reset_metrics)
+        body.addWidget(reset_metrics, 0, Qt.AlignmentFlag.AlignLeft)
+
+        # -- 图标背景（透明 / 玻璃 / 设置颜色 都在标题行右边） -------------------
         style, color, opacity = config.icon_background(self._cat_id)
         self._style_buttons: dict[str, QPushButton] = {}
-        style_row = QHBoxLayout()
-        style_row.setSpacing(6)
+        bg_widgets: list[QWidget] = []
         for label, name in (("透明", "transparent"), ("玻璃", "glass")):
             btn = QPushButton(label)
             btn.setCheckable(True)
@@ -268,30 +303,39 @@ class IconQuickSettings(QWidget):
                 lambda _checked=False, n=name: self._set_style(n)
             )
             self._style_buttons[name] = btn
-            style_row.addWidget(btn)
-        style_row.addStretch(1)
-        body.addLayout(style_row)
+            bg_widgets.append(btn)
 
         # 背景颜色：不再铺预设色块（用户要求），一个按钮直接进取色器
-        color_row = QHBoxLayout()
-        color_row.setSpacing(6)
         pick_color = QPushButton("设置颜色…")
         pick_color.setToolTip("打开取色器选择图标背景颜色（玻璃样式的底色）")
         pick_color.setStyleSheet(_BTN_QSS)
         pick_color.clicked.connect(self._choose_color)
-        color_row.addWidget(pick_color)
+        bg_widgets.append(pick_color)
         self._color_name = QLabel("")
         self._color_name.setObjectName("value")
-        color_row.addWidget(self._color_name, 1)
-        body.addLayout(color_row)
+        bg_widgets.append(self._color_name)
+        body.addLayout(self._section_row("图标背景", bg_widgets))
 
         self._opacity_slider = self._slider_row(
             "背景透明度", 0, 100, opacity, self._on_opacity_changed
         )
 
-        # -- 图标文字 -----------------------------------------------------------
-        body.addWidget(self._section("图标文字"))
-        # 文字透明度放在"文字颜色"上方（用户指定位置）：只作用于文字本身
+        # -- 图标文字（文字颜色 / 自动颜色 在标题行右边，文字透明度在下方） -------
+        label_color_btn = QPushButton("文字颜色…")
+        label_color_btn.setToolTip("打开取色器设置图标下方文字颜色")
+        label_color_btn.setStyleSheet(_BTN_QSS)
+        label_color_btn.clicked.connect(self._choose_label_color)
+        auto_label = QPushButton("自动颜色")
+        auto_label.setToolTip("跟随背景亮度自动取深色 / 浅色文字")
+        auto_label.setStyleSheet(_BTN_QSS)
+        auto_label.clicked.connect(lambda _checked=False: self._set_label_color(None))
+        self._label_color_name = QLabel("")
+        self._label_color_name.setObjectName("value")
+        body.addLayout(
+            self._section_row("图标文字", [label_color_btn, auto_label, self._label_color_name])
+        )
+
+        # 文字透明度：只作用于文字本身
         self._label_opacity_slider = self._slider_row(
             "文字透明度", 0, 100, int(config.icon_label_opacity(self._cat_id)),
             self._on_label_opacity_changed
@@ -300,22 +344,6 @@ class IconQuickSettings(QWidget):
             "只调节图标下方文字的不透明度（0 = 看不见，100 = 完全不透明），"
             "不改图标、不改背景"
         )
-        label_row = QHBoxLayout()
-        label_row.setSpacing(6)
-        label_color_btn = QPushButton("文字颜色…")
-        label_color_btn.setToolTip("打开取色器设置图标下方文字颜色")
-        label_color_btn.setStyleSheet(_BTN_QSS)
-        label_color_btn.clicked.connect(self._choose_label_color)
-        label_row.addWidget(label_color_btn)
-        auto_label = QPushButton("自动颜色")
-        auto_label.setToolTip("跟随背景亮度自动取深色 / 浅色文字")
-        auto_label.setStyleSheet(_BTN_QSS)
-        auto_label.clicked.connect(lambda _checked=False: self._set_label_color(None))
-        label_row.addWidget(auto_label)
-        self._label_color_name = QLabel("")
-        self._label_color_name.setObjectName("value")
-        label_row.addWidget(self._label_color_name, 1)
-        body.addLayout(label_row)
 
         # -- 边框 ---------------------------------------------------------------
         # 无边框模式这一行右边放"边框颜色"按钮（用户指定位置）
@@ -341,10 +369,9 @@ class IconQuickSettings(QWidget):
         border_row.addWidget(self._border_auto_btn)
         body.addLayout(border_row)
 
-        self._apply_all = QCheckBox(
-            "应用至全局（图标大小 / 文字大小 / 图标透明度 / 文字透明度 / 背景 / "
-            "背景透明度 / 文字颜色 / 边框颜色 / 无边框）"
-        )
+        # 勾选框文字只留短标题：原来那一长串选项在 400px 宽里画不全，
+        # 详细范围放在下面的说明行（自动换行）与 tooltip 里。
+        self._apply_all = QCheckBox("应用至全局")
         self._apply_all.setToolTip(
             "不勾：只改当前这个图标。\n"
             "勾上：图标大小、图标下方文字大小、图标透明度、文字透明度、图标背景、"
@@ -352,6 +379,13 @@ class IconQuickSettings(QWidget):
         )
         self._apply_all.toggled.connect(self._on_apply_all_toggled)
         body.addWidget(self._apply_all)
+        self._apply_all_detail = QLabel(
+            "图标大小 / 文字大小 / 图标透明度 / 文字透明度 / 背景 / "
+            "背景透明度 / 文字颜色 / 边框颜色 / 无边框"
+        )
+        self._apply_all_detail.setObjectName("value")
+        self._apply_all_detail.setWordWrap(True)
+        body.addWidget(self._apply_all_detail)
 
         # -- 隐藏 / 恢复 ---------------------------------------------------------
         body.addWidget(self._section("图标"))
@@ -375,29 +409,8 @@ class IconQuickSettings(QWidget):
         icon_row.addWidget(restore_btn)
         body.addLayout(icon_row)
 
-        # -- 名称 / 指向的文件夹（第 7 批新增） ----------------------------------
-        body.addWidget(self._section("名称与指向的文件夹"))
-        # 重命名：左边就是输入框，右边是按钮。不用弹窗——桌面图标层里模态对话框
-        # 会被压在下面，用户点了"没反应"（第 8 批实测）。
-        rename_row = QHBoxLayout()
-        rename_row.setSpacing(6)
-        self._rename_edit = QLineEdit()
-        self._rename_edit.setMaxLength(20)
-        self._rename_edit.setPlaceholderText(f"新名称（当前：{self._cat_label()}）")
-        self._rename_edit.setStyleSheet(_EDIT_QSS)
-        self._rename_edit.setToolTip("填新的分类名，再点右边的「重命名」")
-        self._rename_edit.returnPressed.connect(self._rename_category)
-        rename_row.addWidget(self._rename_edit, 1)
-
-        rename_btn = QPushButton("重命名")
-        rename_btn.setToolTip(
-            "把左边的名字应用上去：图标下方文字跟着改，指向的文件夹也改成同名"
-            "（文件夹被占用 / 没权限时只改显示名）"
-        )
-        rename_btn.setStyleSheet(_BTN_QSS)
-        rename_btn.clicked.connect(self._rename_category)
-        rename_row.addWidget(rename_btn)
-        body.addLayout(rename_row)
+        # -- 指向的文件夹（重命名已上移到第一行） --------------------------------
+        body.addWidget(self._section("指向的文件夹"))
 
         # 面板内提示条：被拦住 / 输入为空时直接写在面板里，不依赖弹窗
         self._hint = QLabel("")
@@ -410,7 +423,8 @@ class IconQuickSettings(QWidget):
         path_row.setSpacing(6)
         add_path_btn = QPushButton("新增图标指向路径…")
         add_path_btn.setToolTip(
-            "浏览选一个文件夹，就多一个指向它的图标（横向 / 竖向长条放不下会自动加一排）"
+            "在桌面上新建一个图标：选择一个文件夹，"
+            "则该图标打开的抽屉面板显示该文件夹里的文件"
         )
         add_path_btn.setStyleSheet(_BTN_QSS)
         add_path_btn.clicked.connect(self._add_category_from_path)
@@ -434,6 +448,8 @@ class IconQuickSettings(QWidget):
         close_btn.clicked.connect(self.close)
         close_row.addWidget(close_btn)
         body.addLayout(close_row)
+
+        self._setup_dragging()
 
     # -- 对外 ---------------------------------------------------------------
 
@@ -509,6 +525,86 @@ class IconQuickSettings(QWidget):
         y = min(max(area.top() + 4, anchor.center().y() - height // 2), area.bottom() - height - 4)
         return x, y
 
+    # -- 左键长按拖动整个浮窗 ---------------------------------------------------
+
+    def _setup_dragging(self) -> None:
+        """给面板里每个控件装事件过滤器，实现"左键长按任意位置拖动浮窗"。
+
+        为什么不是简单的 mousePressEvent：面板上按下去的多半是按钮 / 滑块 /
+        输入框，事件先被它们吃掉，父窗口根本收不到。所以装过滤器旁听，
+        同时**不改它们的正常行为**：
+        - 按下先只记位置，起一个 350ms 的长按计时；
+        - 350ms 内鼠标移动超过拖拽阈值 → 判定"在拖滑块 / 选文字"，放弃长按；
+        - 长按触发且左键还按着 → 进入拖拽态，后续移动整体搬窗口；
+        - 拖拽态下的松开被吞掉，避免"长按挪面板"顺带触发按钮（如删除图标）。
+        滑块（QAbstractSlider）不参与长按：它按下就跳值，让它专心干自己的事。
+        """
+        targets = [self, *self.findChildren(QWidget)]
+        for widget in targets:
+            if isinstance(widget, QAbstractSlider):
+                continue
+            widget.installEventFilter(self)
+
+    def eventFilter(self, obj, ev) -> bool:  # noqa: N802
+        etype = ev.type()
+        if etype == QEvent.Type.MouseButtonPress and isinstance(ev, QMouseEvent):
+            if ev.button() == Qt.MouseButton.LeftButton and not self._dragging:
+                self._press_global = ev.globalPosition().toPoint()
+                self._press_widget = obj if isinstance(obj, QWidget) else None
+                self._press_cancelled = False
+                self._long_press.start()
+            return False  # 不拦，按钮/输入框照常响应
+
+        if etype == QEvent.Type.MouseMove and isinstance(ev, QMouseEvent):
+            point = ev.globalPosition().toPoint()
+            if self._dragging:
+                delta = point - self._drag_origin_global
+                self.move(self._drag_origin_pos + delta)
+                return True  # 拖动中吞掉，别让下面的控件跟着滑
+            if self._press_global is not None:
+                moved = point - self._press_global
+                if moved.manhattanLength() > QApplication.startDragDistance():
+                    # 用户是在拖滑块 / 框选文字，别当成"长按拖面板"
+                    self._press_cancelled = True
+                    self._long_press.stop()
+            return False
+
+        if etype == QEvent.Type.MouseButtonRelease and isinstance(ev, QMouseEvent):
+            if ev.button() != Qt.MouseButton.LeftButton:
+                return False
+            self._long_press.stop()
+            was_dragging = self._dragging
+            self._finish_drag()
+            return was_dragging  # 拖完的那一下松开不再触发按钮
+
+        return False
+
+    def _on_long_press(self) -> None:
+        """长按到点：左键还按着才真的开始拖。"""
+        held = bool(QApplication.mouseButtons() & Qt.MouseButton.LeftButton)
+        # 单测里没有真实按键状态，用 _force_press 顶一下（仅测试用）
+        if not (held or getattr(self, "_force_press", False)) or self._press_global is None:
+            return
+        if self._press_cancelled:
+            return
+        self._dragging = True
+        self._drag_origin_global = self._press_global
+        self._drag_origin_pos = self.pos()
+        button = self._press_widget
+        if isinstance(button, QAbstractButton):
+            # 按钮已被按下（视觉上凹着），进入拖动就撤掉，免得松手时像"点了"
+            button.setDown(False)
+        if callable(self.pause_dismiss):
+            self.pause_dismiss(True)  # 拖动期间别因为"鼠标一抖到外面"就把浮窗关掉
+
+    def _finish_drag(self) -> None:
+        self._dragging = False
+        self._press_global = None
+        self._press_widget = None
+        self._press_cancelled = False
+        if callable(self.pause_dismiss):
+            self.pause_dismiss(False)
+
     def keyPressEvent(self, ev: QKeyEvent) -> None:  # noqa: N802
         if ev.key() == Qt.Key.Key_Escape:
             self.close()
@@ -516,6 +612,7 @@ class IconQuickSettings(QWidget):
         super().keyPressEvent(ev)
 
     def closeEvent(self, ev) -> None:  # noqa: N802
+        self._exit_rename()   # 下次打开从"名字 + 重命名"的初始状态开始
         self.closed.emit()
         super().closeEvent(ev)
 
@@ -525,6 +622,44 @@ class IconQuickSettings(QWidget):
         label = QLabel(text)
         label.setObjectName("section")
         return label
+
+    def _section_row(self, text: str, widgets: list[QWidget]) -> QHBoxLayout:
+        """一节标题 + 右侧同一行的按钮（精简面板高度用）。
+
+        标题占左边、控件靠右排；控件多到放不下时标题会被压缩，按钮优先完整显示。
+        """
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        row.addWidget(self._section(text))
+        row.addStretch(1)
+        for widget in widgets:
+            row.addWidget(widget)
+        return row
+
+    # -- 内部：第一行的「重命名 / 保存重命名」 ---------------------------------
+
+    def _on_rename_clicked(self, _checked: bool = False) -> None:
+        """第一行按钮：第一次点进入编辑态，第二次点保存。
+
+        进入编辑态时把分类名原地换成输入框，并保留原来的文字（不自动清空、
+        光标停在末尾），让用户自己改。
+        """
+        if not self._rename_edit.isVisible():
+            self._rename_edit.setText(self._cat_label() or self._name_label.text())
+            self._name_label.setVisible(False)
+            self._rename_edit.setVisible(True)
+            self._rename_btn.setText("保存重命名")
+            self._rename_edit.setFocus()
+            self._rename_edit.setCursorPosition(len(self._rename_edit.text()))
+            self.adjustSize()
+            return
+        self._rename_category()
+
+    def _exit_rename(self) -> None:
+        """退出编辑态（改名成功后 / 面板关闭时恢复成名字标签）。"""
+        self._rename_edit.setVisible(False)
+        self._name_label.setVisible(True)
+        self._rename_btn.setText("重命名")
 
     def _apply_and_close(self, action: str, value: Any) -> None:
         try:
@@ -953,16 +1088,17 @@ class IconQuickSettings(QWidget):
         return ContextMenuBuilder._label(cat) if cat is not None else ""
 
     def _rename_category(self) -> None:
-        """把左边输入框里的名字应用上去（图标名 + 指向的文件夹一起改）。"""
+        """把第一行输入框里的名字应用上去（图标名 + 指向的文件夹一起改）。"""
         current = self._cat_label()
         label = str(self._rename_edit.text() or "").strip()[:20]
         if not label:
-            self._warn("先在左边的输入框里写上新的名字，再点「重命名」。")
+            self._warn("名字不能为空：写上新的名字，再点「保存重命名」。")
             self._rename_edit.setFocus()
             return
         if label == current:
             self._warn("新名字和现在的一样，没有做任何改动。")
             return
+        self._exit_rename()
         self._apply_and_close(
             ContextMenuBuilder.ACTION_RENAME, {"cat_id": self._cat_id, "label": label}
         )

@@ -39,6 +39,7 @@ TRAY_ACTION_NEW_CATEGORY = "new_category"      # 旧口径：只输名字、建�
 TRAY_ACTION_OPEN_DATA_DIR = "open_data_dir"
 TRAY_ACTION_OPEN_LAUNCHERS = "open_launchers"
 TRAY_ACTION_ABOUT = "about"
+TRAY_ACTION_AUTOSTART = "autostart"            # 开机自启动（登录 Windows 后自动运行）开关
 TRAY_ACTION_EXIT = "exit"
 
 __all__ = [
@@ -53,6 +54,7 @@ __all__ = [
     "TRAY_ACTION_OPEN_DATA_DIR",
     "TRAY_ACTION_OPEN_LAUNCHERS",
     "TRAY_ACTION_ABOUT",
+    "TRAY_ACTION_AUTOSTART",
     "TRAY_ACTION_EXIT",
     "build_category_menu",
     "build_tray_menu",
@@ -78,11 +80,13 @@ def build_category_menu(parent, dispatch: Dispatch, cat_id: str,
 
 
 def build_tray_menu(parent, dispatch: Dispatch,
-                    categories: Iterable = ()) -> QMenu:
-    """托盘菜单：每个分类一个子菜单 + 全局项（新建图标指向/打开目录/退出）。
+                    categories: Iterable = (),
+                    autostart_on: bool = False) -> QMenu:
+    """托盘菜单：每个分类一个子菜单 + 全局项（新建图标指向/开机自启动/退出）。
 
     Args:
         categories: 可迭代的分类配置对象（需要 .id / .label / .visible）。
+        autostart_on: 开机自启动当前是否已写入系统启动项（决定勾选状态）。
     """
     menu = QMenu(parent)
     cats = list(categories)
@@ -103,5 +107,13 @@ def build_tray_menu(parent, dispatch: Dispatch,
     menu.addSeparator()
     menu.addAction(f"关于 {brand.PRODUCT_NAME}",
                    lambda: dispatch(TRAY_ACTION_ABOUT, None))
+    # 开机自启动：勾上 = 写入当前用户注册表启动项，取消 = 删除该项
+    autostart_action = menu.addAction("开机自启动")
+    autostart_action.setCheckable(True)
+    autostart_action.setChecked(bool(autostart_on))
+    autostart_action.setToolTip("登录 Windows 后自动运行本程序")
+    autostart_action.triggered.connect(
+        lambda _checked=False: dispatch(TRAY_ACTION_AUTOSTART, None)
+    )
     menu.addAction("退出", lambda: dispatch(TRAY_ACTION_EXIT, None))
     return menu

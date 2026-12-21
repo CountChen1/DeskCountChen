@@ -46,6 +46,8 @@ ICON_PX_MIN, ICON_PX_MAX = 48, 128
 RADIUS_MIN, RADIUS_MAX = 0, 24
 OPACITY_MIN, OPACITY_MAX = 0, 100
 LABEL_MAX_CHARS = 20
+# 「手动删除过的图标目录」最多记多少条：只用来挡住启动扫描，多了没意义
+DELETED_DIRS_MAX = 200
 
 _COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 _DEFAULT_BG_COLOR = "#F5F6F8"
@@ -142,6 +144,30 @@ def normalize_data_root(value) -> str:
     return value.strip()
 
 
+def _parse_deleted_dirs(value) -> list[str]:
+    """读取「手动删除过的图标目录」key 列表（非列表视为未配置）。
+
+    只做去空白 / 去重 / 截断，不做路径归一化——归一化用
+    ``category_ops.folder_key`` 在控制层算，配置层保持纯数据。
+    """
+    if not isinstance(value, (list, tuple)):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in value:
+        if not isinstance(item, str):
+            continue
+        key = item.strip()
+        if not key:
+            continue
+        folded = key.casefold()
+        if folded in seen:
+            continue
+        seen.add(folded)
+        out.append(key)
+    return out[:DELETED_DIRS_MAX]
+
+
 def normalize_category_exclude(value) -> list[str]:
     """跳过目录名列表：非列表视为未配置（返回默认值）。
 
@@ -184,6 +210,7 @@ class Settings:
     shortcut_mode: str = SHORTCUT_MODE_LAUNCHER   # launcher | desktop
     strip_extensions: bool = True    # 面板内名称去扩展名
     strip_shortcut_overlay: bool = True  # 解析 .lnk 取目标图标（去掉小箭头）
+    shortcut_tip_count: int = 0      # 「建桌面快捷方式」提示已弹出几次（0–3，满 3 永不再弹）
 
     def to_dict(self) -> dict:
         return {
@@ -198,6 +225,7 @@ class Settings:
             "shortcut_mode": self.shortcut_mode,
             "strip_extensions": self.strip_extensions,
             "strip_shortcut_overlay": self.strip_shortcut_overlay,
+            "shortcut_tip_count": self.shortcut_tip_count,
         }
 
     @classmethod
@@ -214,6 +242,7 @@ class Settings:
             shortcut_mode=normalize_shortcut_mode(d.get("shortcut_mode")),
             strip_extensions=normalize_bool(d.get("strip_extensions"), True),
             strip_shortcut_overlay=normalize_bool(d.get("strip_shortcut_overlay"), True),
+            shortcut_tip_count=clamp_int(d.get("shortcut_tip_count"), 0, 3, 0),
         )
 
     def is_dir_excluded(self, dir_name: str) -> bool:
@@ -308,6 +337,9 @@ class AppConfig:
     app: Settings = field(default_factory=Settings)
     categories: list[CategoryConfig] = field(default_factory=list)
     config_path: Path | None = None
+    # 手动删除过的图标目录（规范化 key）：删除只摘登记、保留文件夹，
+    # 启动扫描必须跳过这些目录，否则"删掉的图标重启后又回来"。
+    deleted_dirs: list[str] = field(default_factory=list)
 
     # -- 持久化 ------------------------------------------------------------
 
@@ -316,6 +348,7 @@ class AppConfig:
             "version": self.version,
             "app": self.app.to_dict(),
             "categories": [c.to_dict() for c in self.categories],
+            "deleted_dirs": list(self.deleted_dirs),
         }
 
     @classmethod
@@ -367,6 +400,7 @@ class AppConfig:
             app=Settings.from_dict(app_raw),  # 未知键（含旧外观字段）自然被丢弃
             categories=cats,
             config_path=config_path,
+            deleted_dirs=_parse_deleted_dirs(d.get("deleted_dirs")),
         )
 
     @classmethod
@@ -422,3 +456,39 @@ class AppConfig:
     def remove_category(self, cat_id: str) -> None:
         """移除分类登记（不删除磁盘目录）。"""
         self.categories = [c for c in self.categories if c.id != cat_id]
+
+    # -- 手动删除过的目录（防"删了又回来"） --------------------------------
+
+    def mark_deleted_dir(self, dir_key: str) -> None:
+        """记下用户手动删掉的图标目录（key 由 category_ops.folder_key 归一化）。
+
+        删除图标的语义是"摘登记、保留文件夹"，所以磁盘目录还在；
+        不记这一笔，下次启动的自动登记扫描会把这个文件夹又变成图标。
+        """
+        key = str(dir_key or "").strip()
+        if not key:
+            return
+        folded = key.casefold()
+        if any(item.casefold() == folded for item in self.deleted_dirs):
+            return
+        self.deleted_dirs.append(key)
+        if len(self.deleted_dirs) > DELETED_DIRS_MAX:
+            del self.deleted_dirs[:-DELETED_DIRS_MAX]
+
+    def is_dir_deleted(self, dir_key: str) -> bool:
+        """该目录是否被用户手动删除过（启动扫描时用来跳过）。"""
+        folded = str(dir_key or "").strip().casefold()
+        if not folded:
+            return False
+        return any(item.casefold() == folded for item in self.deleted_dirs)
+
+    def clear_deleted_dir(self, dir_key: str) -> bool:
+        """用户又把这个文件夹加回来了 → 撤销删除记录。返回是否真的有记录。"""
+        folded = str(dir_key or "").strip().casefold()
+        if not folded:
+            return False
+        before = len(self.deleted_dirs)
+        self.deleted_dirs = [
+            item for item in self.deleted_dirs if item.casefold() != folded
+        ]
+        return len(self.deleted_dirs) != before

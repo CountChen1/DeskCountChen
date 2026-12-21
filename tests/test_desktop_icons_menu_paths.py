@@ -136,7 +136,7 @@ class RenameAndDeleteTests(unittest.TestCase):
         widget._rename_category()
         self.assertEqual(calls, [])
         self.assertEqual(closed, [])
-        self.assertTrue(warnings and "输入框" in warnings[0])
+        self.assertTrue(warnings and "名字不能为空" in warnings[0])
 
     def test_rename_without_change_does_nothing(self) -> None:
         widget, _cfg, _cats_, calls, warnings, closed = _widget(MODE_ROW, ["cat_a", "cat_b"])
@@ -147,16 +147,37 @@ class RenameAndDeleteTests(unittest.TestCase):
         self.assertEqual(closed, [])
         self.assertTrue(warnings and "一样" in warnings[0])
 
-    def test_rename_row_puts_edit_left_of_button(self) -> None:
-        """界面上输入框在左、重命名按钮在右。"""
-        from PySide6.QtWidgets import QLineEdit, QPushButton
+    def test_rename_button_turns_name_into_edit_and_keeps_text(self) -> None:
+        """点「重命名」：名称原地变输入框、保留原文、按钮变「保存重命名」。"""
+        from PySide6.QtWidgets import QPushButton
 
-        widget, _cfg, _cats_, _calls, _warnings, _closed = _widget(MODE_ROW, ["cat_a", "cat_b"])
+        widget, _cfg, _cats_, calls, _warnings, closed = _widget(MODE_ROW, ["cat_a", "cat_b"])
         self.addCleanup(widget.close)
-        edit = next(e for e in widget.findChildren(QLineEdit))
         button = next(b for b in widget.findChildren(QPushButton) if b.text() == "重命名")
-        self.assertLess(edit.mapTo(widget, edit.rect().topLeft()).x(),
-                        button.mapTo(widget, button.rect().topLeft()).x())
+        self.assertTrue(widget._rename_edit.isHidden(), "初始状态只显示名字，不显示输入框")
+        button.click()
+        self.assertTrue(widget._rename_edit.isVisible(), "点一下就在原位置上变成输入框")
+        self.assertEqual(
+            widget._rename_edit.text(), widget._name_label.text(), "原文不能被清空"
+        )
+        self.assertTrue(widget._name_label.isHidden(), "输入框顶替名字标签的位置")
+        self.assertEqual(button.text(), "保存重命名")
+        self.assertEqual(calls, [], "第一次点只是进入编辑态，不提交")
+        self.assertEqual(closed, [])
+
+    def test_second_click_saves_the_rename(self) -> None:
+        from PySide6.QtWidgets import QPushButton
+
+        widget, _cfg, _cats_, calls, _warnings, closed = _widget(MODE_ROW, ["cat_a", "cat_b"])
+        self.addCleanup(widget.close)
+        button = next(b for b in widget.findChildren(QPushButton) if b.text() == "重命名")
+        button.click()
+        widget._rename_edit.setText("新名字")
+        button.click()
+        self.assertEqual(calls, [
+            (ContextMenuBuilder.ACTION_RENAME, {"cat_id": "cat_a", "label": "新名字"})
+        ])
+        self.assertEqual(closed, [1])
 
     def test_delete_dispatches_and_closes(self) -> None:
         widget, _cfg, _cats_, calls, _warnings, closed = _widget(MODE_ROW, ["cat_a", "cat_b"])

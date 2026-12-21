@@ -42,7 +42,7 @@ from PySide6.QtWidgets import (
     QSystemTrayIcon,
 )
 
-from app import brand, category_ops, paths
+from app import autostart, brand, category_ops, paths, shortcut_tips
 from app.config import AppConfig, CategoryConfig
 from app.desktop_icons import capacity as desktop_capacity
 from app.desktop_icons.icon_editor import MAX_SOURCE_PX, IconEditorDialog
@@ -128,6 +128,7 @@ class AppController(QObject):
         self._sync_shortcuts()
         self._setup_desktop_icons()
         self._schedule_save()
+        self._setup_shortcut_tips()
         logger.info("%s 启动完成：%d 个分类", brand.PRODUCT_NAME, len(self.cfg.categories))
 
     def shutdown(self) -> None:
@@ -175,6 +176,11 @@ class AppController(QObject):
         registered_keys = category_ops.registered_folder_keys(self.cfg.categories, paths.DATA_ROOT)
         for dir_name in sorted(existing - registered):
             key = category_ops.folder_key(paths.DATA_ROOT / dir_name)
+            if key is not None and self.cfg.is_dir_deleted(str(key)):
+                # 删除图标 = 摘登记、保留文件夹；不记这一笔的话下次启动
+                # 会把文件夹重新登记成图标（用户实测："删了的图标又回来了"）
+                logger.info("跳过已手动删除的图标目录: %s", dir_name)
+                continue
             if key is not None and key in registered_keys:
                 logger.info("跳过已登记文件夹（已有绝对路径分类）: %s", dir_name)
                 continue
@@ -236,7 +242,10 @@ class AppController(QObject):
 
     def _build_tray_menu(self):
         """构建（或重建）托盘菜单；分类增删改后必须重建才能反映新状态。"""
-        menu = menus.build_tray_menu(None, self._dispatch_tray, self.cfg.categories)
+        menu = menus.build_tray_menu(
+            None, self._dispatch_tray, self.cfg.categories,
+            autostart_on=autostart.is_enabled(),
+        )
         self._tray_menu = menu
         return menu
 
@@ -262,14 +271,99 @@ class AppController(QObject):
             QMessageBox.about(
                 None, f"关于 {brand.PRODUCT_NAME}", brand.about_text()
             )
+        elif action == menus.TRAY_ACTION_AUTOSTART:
+            self._toggle_autostart()
         elif action == menus.TRAY_ACTION_EXIT:
             self.app.quit()
         elif cat_id:
             self._category_action(cat_id, action)
 
+    def _toggle_autostart(self) -> None:
+        """托盘「开机自启动」：读当前真实状态取反，写完重建菜单反映结果。"""
+        want = not autostart.is_enabled()
+        real = autostart.set_enabled(want)
+        logger.info("开机自启动：想设为 %s，实际 %s", want, real)
+        self._rebuild_tray_menu()
+        if real != want:
+            QMessageBox.warning(
+                None, brand.PRODUCT_NAME,
+                "开机自启动没设置成功：当前用户注册表启动项写入被拒绝"
+                "（可能有安全软件 / 组策略拦截），系统设置未改变。",
+            )
+            return
+        if self.tray is not None:
+            self.tray.showMessage(
+                brand.PRODUCT_NAME,
+                "已开启开机自启动：下次登录 Windows 会自动运行本程序"
+                if real else "已关闭开机自启动：启动项已从系统里删除",
+                QSystemTrayIcon.MessageIcon.Information, 4000,
+            )
+
+    # -- 「建桌面快捷方式」提示（共三次） --------------------------------------
+
+    def _setup_shortcut_tips(self) -> None:
+        """启动后查一次；程序一直开着的话每小时再查一次（一周 / 一个月才到期）。"""
+        self._tip_timer = QTimer(self)
+        self._tip_timer.setInterval(60 * 60 * 1000)
+        self._tip_timer.timeout.connect(self._maybe_show_shortcut_tip)
+        self._tip_timer.start()
+        # 延后 3 秒：等托盘图标出来再弹，免得对话框先把界面挡住
+        QTimer.singleShot(3000, self._maybe_show_shortcut_tip)
+
+    def _tip_count(self) -> int:
+        return int(getattr(self.cfg.app, "shortcut_tip_count", 0) or 0)
+
+    def _set_tip_count(self, value: int) -> None:
+        self.cfg.app.shortcut_tip_count = max(0, min(shortcut_tips.TIP_COUNT_MAX, int(value)))
+        self.cfg.save()
+
+    def _maybe_show_shortcut_tip(self) -> None:
+        """到期就弹一次；弹过就记次数（是/否都算一次），满三次永不再弹。
+
+        每次运行最多弹一次：老用户升级上来时目录创建时间早就过了一周 / 一个月，
+        否则同一小时里会连弹三次。
+        """
+        try:
+            if getattr(self, "_tip_shown_this_run", False):
+                return
+            count = self._tip_count()
+            if count >= shortcut_tips.TIP_COUNT_MAX:
+                if getattr(self, "_tip_timer", None) is not None:
+                    self._tip_timer.stop()
+                return
+            created = shortcut_tips.dir_created_at(shortcut_tips.program_dir())
+            if not shortcut_tips.count_due(count, created):
+                return
+            logger.info("弹出桌面快捷方式提示（第 %d 次）", count + 1)
+            self._tip_shown_this_run = True
+            box = QMessageBox(None)
+            box.setWindowTitle(brand.PRODUCT_NAME)
+            box.setIcon(QMessageBox.Icon.Information)
+            box.setText(shortcut_tips.TIP_TITLE)
+            box.setInformativeText(shortcut_tips.TIP_TEXT)
+            yes = box.addButton("是", QMessageBox.ButtonRole.AcceptRole)
+            box.addButton("否", QMessageBox.ButtonRole.RejectRole)
+            box.setDefaultButton(yes)
+            box.exec()
+            clicked_yes = box.clickedButton() is yes
+            # 先记次数再动手：就算建快捷方式失败也不该反复骚扰
+            self._set_tip_count(count + 1)
+            if not clicked_yes:
+                logger.info("用户选择不建桌面快捷方式")
+                return
+            dest = shortcut_tips.ensure_desktop_shortcut()
+            if self.tray is not None:
+                self.tray.showMessage(
+                    brand.PRODUCT_NAME,
+                    f"已在桌面创建快捷方式：{dest.name}" if dest
+                    else "桌面快捷方式创建失败，可以按程序目录手动打开本程序",
+                    QSystemTrayIcon.MessageIcon.Information, 4000,
+                )
+        except Exception as exc:  # noqa: BLE001 - 提示失败不该影响程序运行
+            logger.warning("桌面快捷方式提示异常: %s", exc)
+
     def _new_icon_from_path(self) -> None:
         """托盘「新建图标指向路径…」：先浏览已有文件夹，确定后登记成图标。
-
         和图标右键浮窗里的「新增图标指向路径…」是同一件事、同一套容量口径：
         圆环 8 个位置满了就提示并中止，横竖条放不下会自动加一排，永不拦。
         """
@@ -615,8 +709,16 @@ class AppController(QObject):
         fm = self.folder_models.pop(cat.id, None)
         if fm is not None:
             fm.stop_watch()
+        gone_dir = cat.dir
         self.cfg.remove_category(cat.id)
-        logger.info("删除图标（文件夹保留）: label=%s dir=%s", cat.label, cat.dir)
+        # 记住这个目录已被用户删除：文件夹留在磁盘上，但启动扫描不许再把它
+        # 自动登记成图标（否则"删掉的图标重启后又回来"，用户实测过）
+        key = category_ops.folder_key(
+            category_ops.resolve_category_dir(gone_dir, paths.DATA_ROOT)
+        )
+        if key is not None:
+            self.cfg.mark_deleted_dir(str(key))
+        logger.info("删除图标（文件夹保留）: label=%s dir=%s", cat.label, gone_dir)
         self._after_categories_changed()
 
     def add_category_from_path(self, path: str) -> None:
@@ -642,6 +744,10 @@ class AppController(QObject):
             return
         label = (folder.name or "分类")[:20]
         cat = self.cfg.add_category(str(folder), label)
+        # 用户主动把这个文件夹加回来 → 撤销"已删除"记录，别让启动扫描再跳过它
+        key = category_ops.folder_key(folder)
+        if key is not None and self.cfg.clear_deleted_dir(str(key)):
+            logger.info("撤销删除记录（文件夹被重新加回）: %s", folder)
         logger.info("新增图标指向路径: %s (%s)", folder, cat.id)
         self._after_categories_changed()
 

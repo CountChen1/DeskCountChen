@@ -237,11 +237,11 @@ class QuickSettingsLayoutTests(unittest.TestCase):
             "边框颜色按钮必须在无边框模式的右边",
         )
 
-    def test_label_opacity_slider_exists_and_above_label_color(self) -> None:
+    def test_label_opacity_slider_exists_below_label_color(self) -> None:
         panel = self._panel()
         self.assertIsNotNone(panel._label_opacity_slider)
         self.assertEqual(panel._label_opacity_slider.value(), 100)
-        # 板内顺序：文字透明度拉条的行索引 < 文字颜色按钮所在行的索引
+        # 板内顺序：文字颜色/自动颜色在"图标文字"标题行，文字透明度拉条在其下方一行
         body = panel._body
         rows = []
         for i in range(body.count()):
@@ -259,13 +259,15 @@ class QuickSettingsLayoutTests(unittest.TestCase):
         color_index = next(
             i for i, row in enumerate(rows) if panel._label_color_name in row
         )
-        self.assertLess(slider_index, color_index, "文字透明度要放在文字颜色上方")
+        self.assertGreater(slider_index, color_index, "文字透明度要放在文字颜色下方")
 
     def test_apply_all_checkbox_mentions_new_options(self) -> None:
         panel = self._panel()
-        text = panel._apply_all.text()
+        # 勾选框文字精简成短标题，范围写在下面的说明行与 tooltip 里
+        text = panel._apply_all.text() + panel._apply_all_detail.text()
         self.assertIn("边框颜色", text)
         self.assertIn("文字透明度", text)
+        self.assertIn("边框颜色", panel._apply_all.toolTip())
 
 
 class ActionWiringTests(unittest.TestCase):

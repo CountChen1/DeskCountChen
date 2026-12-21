@@ -78,6 +78,8 @@ class SettingsTests(unittest.TestCase):
                 "shortcut_mode",
                 "strip_extensions",
                 "strip_shortcut_overlay",
+                # 3.1.0：桌面快捷方式提示已弹出次数（纯行为记录）
+                "shortcut_tip_count",
             },
         )
         for name in APPEARANCE_ONLY_FIELDS:

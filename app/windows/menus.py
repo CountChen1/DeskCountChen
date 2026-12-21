@@ -15,6 +15,14 @@ v1.8 变更（分享给别人的第一上手步骤）：
 - 托盘原来的「新建分类」只输入名字、在数据根下建同名空文件夹，对新人来说
   "建完还是空的、也没法指向自己的文件夹"；改成「新建图标指向路径…」：
   先浏览已有文件夹，确定即登记成图标并指向它（``TRAY_ACTION_NEW_ICON``）。
+
+v3.2.8 变更（托盘菜单两级收敛）：
+- 分类一多，托盘里"一个分类一个子菜单"会把菜单撑成一长条，还混着
+  「隐藏」「重命名」这类能别处做的事。现在收成两条入口：
+  ``打开面板 ▸ <分类...>`` 与 ``设置 ▸ 显示分类图标 ▸ <分类...>``；
+- 原来的「隐藏（删除启动器快捷方式）」「重命名…」两个条目删除
+  （图标右键设置浮窗里都能做到）；「打开此文件夹」也随分类子菜单一起移除，
+  分类级动作键仍保留给 controller / 回归脚本使用。
 """
 
 from __future__ import annotations
@@ -25,7 +33,7 @@ from PySide6.QtWidgets import QMenu
 
 from app import brand
 
-# 分类级动作键（托盘里每个分类的子菜单）
+# 分类级动作键
 CAT_ACTION_OPEN_PANEL = "open_panel"
 CAT_ACTION_OPEN_FOLDER = "open_folder"
 CAT_ACTION_RENAME = "rename"
@@ -56,50 +64,88 @@ __all__ = [
     "TRAY_ACTION_ABOUT",
     "TRAY_ACTION_AUTOSTART",
     "TRAY_ACTION_EXIT",
-    "build_category_menu",
+    "OPEN_PANEL_MENU_TITLE",
+    "SETTINGS_MENU_TITLE",
+    "SETTINGS_ICON_PICKER_TITLE",
+    "build_open_panel_menu",
+    "build_settings_menu",
     "build_tray_menu",
 ]
 
 Dispatch = Callable[[str, "str | None"], None]
 
+# 菜单文案（测试与界面共用，避免两边各写一份字符串）
+OPEN_PANEL_MENU_TITLE = "打开面板"
+SETTINGS_MENU_TITLE = "设置"
+SETTINGS_ICON_PICKER_TITLE = "显示分类图标"
+EMPTY_CATEGORIES_HINT = "（还没有分类）"
 
-def build_category_menu(parent, dispatch: Dispatch, cat_id: str,
-                        label: str, visible: bool) -> QMenu:
-    """单个分类的子菜单（打开面板 / 设置 / 打开此文件夹 / 隐藏或显示 / 重命名）。"""
-    menu = QMenu(label, parent)
-    menu.addAction("打开面板", lambda: dispatch(CAT_ACTION_OPEN_PANEL, cat_id))
-    menu.addAction("设置…", lambda: dispatch(CAT_ACTION_SETTINGS, cat_id))
-    menu.addAction("打开此文件夹", lambda: dispatch(CAT_ACTION_OPEN_FOLDER, cat_id))
-    menu.addSeparator()
-    if visible:
-        menu.addAction("隐藏（删除启动器快捷方式）", lambda: dispatch(CAT_ACTION_HIDE, cat_id))
-    else:
-        menu.addAction("显示（重建启动器快捷方式）", lambda: dispatch(CAT_ACTION_SHOW, cat_id))
-    menu.addAction("重命名…", lambda: dispatch(CAT_ACTION_RENAME, cat_id))
+
+def _cat_label(cat) -> str:
+    """分类在菜单里显示的名字：优先显示名，退回落盘的文件夹名。"""
+    label = str(getattr(cat, "label", "") or getattr(cat, "dir", "") or "").strip()
+    label = label or "分类"
+    if not bool(getattr(cat, "visible", True)):
+        label = f"{label}（已隐藏）"
+    return label
+
+
+def _cat_id(cat) -> str:
+    return str(getattr(cat, "id", "") or "")
+
+
+def build_open_panel_menu(parent, dispatch: Dispatch, categories: Iterable = ()) -> QMenu:
+    """「打开面板 ▸」：下一级直接列出各分类，点分类即打开它的抽屉面板。"""
+    menu = QMenu(OPEN_PANEL_MENU_TITLE, parent)
+    cats = list(categories)
+    if not cats:
+        empty = menu.addAction(EMPTY_CATEGORIES_HINT)
+        empty.setEnabled(False)
+        return menu
+    for cat in cats:
+        cat_id = _cat_id(cat)
+        menu.addAction(
+            _cat_label(cat),
+            lambda _checked=False, cid=cat_id: dispatch(CAT_ACTION_OPEN_PANEL, cid),
+        )
+    return menu
+
+
+def build_settings_menu(parent, dispatch: Dispatch, categories: Iterable = ()) -> QMenu:
+    """「设置 ▸」：第一行是「显示分类图标 ▸」，选分类后才针对该分类改参数。
+
+    刻意只放这一行：分类级的其它开关都在图标右键设置浮窗里，托盘这边保持
+    短菜单。后续要加全局设置项，往这里按行加即可。
+    """
+    menu = QMenu(SETTINGS_MENU_TITLE, parent)
+    picker = menu.addMenu(SETTINGS_ICON_PICKER_TITLE)
+    cats = list(categories)
+    if not cats:
+        empty = picker.addAction(EMPTY_CATEGORIES_HINT)
+        empty.setEnabled(False)
+        return menu
+    for cat in cats:
+        cat_id = _cat_id(cat)
+        picker.addAction(
+            _cat_label(cat),
+            lambda _checked=False, cid=cat_id: dispatch(CAT_ACTION_SETTINGS, cid),
+        )
     return menu
 
 
 def build_tray_menu(parent, dispatch: Dispatch,
                     categories: Iterable = (),
                     autostart_on: bool = False) -> QMenu:
-    """托盘菜单：每个分类一个子菜单 + 全局项（新建图标指向/开机自启动/退出）。
+    """托盘菜单：两条分类入口（打开面板 / 设置）+ 全局项。
 
     Args:
         categories: 可迭代的分类配置对象（需要 .id / .label / .visible）。
         autostart_on: 开机自启动当前是否已写入系统启动项（决定勾选状态）。
     """
     menu = QMenu(parent)
-    cats = list(categories)
-    for cat in cats:
-        label = str(getattr(cat, "label", "") or getattr(cat, "dir", "") or "分类")
-        if not getattr(cat, "visible", True):
-            label = f"{label}（已隐藏）"
-        menu.addMenu(build_category_menu(
-            menu, dispatch, str(getattr(cat, "id", "")), label,
-            bool(getattr(cat, "visible", True)),
-        ))
-    if cats:
-        menu.addSeparator()
+    menu.addMenu(build_open_panel_menu(menu, dispatch, categories))
+    menu.addMenu(build_settings_menu(menu, dispatch, categories))
+    menu.addSeparator()
     menu.addAction("新建图标指向路径…", lambda: dispatch(TRAY_ACTION_NEW_ICON, None))
     menu.addAction("打开数据目录", lambda: dispatch(TRAY_ACTION_OPEN_DATA_DIR, None))
     menu.addAction("打开启动器目录（供 SAO 引用）",

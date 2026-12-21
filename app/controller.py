@@ -647,7 +647,7 @@ class AppController(QObject):
         elif action == menus.CAT_ACTION_RENAME:
             self._rename_category(cat)
         elif action == menus.CAT_ACTION_SETTINGS:
-            self.apply_settings(cat_id)
+            self.open_icon_settings(cat_id)
         elif action == menus.CAT_ACTION_HIDE:
             self._hide_category(cat)
         elif action == menus.CAT_ACTION_SHOW:
@@ -767,6 +767,26 @@ class AppController(QObject):
         self._after_categories_changed()
 
     # -- 设置对话框 -----------------------------------------------------------
+
+    def open_icon_settings(self, cat_id: str) -> None:
+        """托盘「设置 ▸ 显示分类图标 ▸ <分类>」：打开那个分类图标的设置浮窗。
+
+        正常走桌面图标层的右键设置浮窗（和用户在桌面上右键图标看到的是同一个
+        面板）；图标层没起来（装配失败 / 分类刚被删）时退回旧的皮肤对话框，
+        保证这个入口永远点得动。
+        """
+        cat = self.cfg.find(str(cat_id or ""))
+        if cat is None:
+            return
+        overlay = getattr(self, "desktop_icons", None)
+        if overlay is not None:
+            try:
+                if overlay.open_settings_for(cat.id):
+                    logger.info("托盘设置：已打开分类图标设置浮窗 %s", cat.id)
+                    return
+            except Exception as exc:  # noqa: BLE001 - 浮窗打不开就退回对话框
+                logger.warning("托盘设置浮窗打开失败 %s: %s", cat.id, exc)
+        self.apply_settings(cat.id)
 
     def apply_settings(self, cat_id: str) -> None:
         """打开单分类皮肤设置；OK 后复制图标图片、重建 ICO 与桌面快捷方式。"""

@@ -12,7 +12,7 @@ import time
 from dataclasses import replace
 
 from PySide6.QtCore import QObject, QPoint, QRect, Qt, QTimer, Signal
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QCursor, QGuiApplication
 from PySide6.QtWidgets import QApplication, QLabel, QMenu
 
 from app import paths
@@ -1599,6 +1599,26 @@ class DesktopIconOverlay(QObject):
                 ring.clear_hover()
             except Exception:  # noqa: BLE001 - 几何未就绪
                 pass
+
+    def open_settings_for(self, cat_id: str, pos: QPoint | None = None) -> bool:
+        """不走右键，直接打开某个分类图标的设置浮窗（托盘「设置 ▸ 显示分类图标」用）。
+
+        复用右键那条通路（``_on_context_menu``）：同一个浮窗、同一套锚点避让、
+        同一套"点外面就关"的失焦关闭，托盘入口和桌面右键看到的是同一个东西。
+        找不到这个图标（分类刚被删 / 层还没起）时返回 False，交回调用方兜底。
+        """
+        cat_id = str(cat_id or "")
+        if not cat_id:
+            return False
+        known = {ContextMenuBuilder._cat_id(c) for c in self._categories}
+        if cat_id not in known and cat_id not in self.windows:
+            logger.info("托盘设置：未找到分类图标 %s", cat_id)
+            return False
+        if pos is None or pos.isNull():
+            anchor = self._icon_anchor_rect(cat_id)
+            pos = anchor.center() if not anchor.isNull() else QCursor.pos()
+        self._on_context_menu(cat_id, pos)
+        return True
 
     def _icon_anchor_rect(self, cat_id: str) -> QRect:
         """被右键那个图标在屏幕上的矩形，让设置浮窗避开它。"""

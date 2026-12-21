@@ -76,7 +76,7 @@ class SettingsDialog(QDialog):
         # 未注入时按钮禁用（对话框单独使用/单测场景）。
         self.apply_all_handler = None
         self._apply_all_default_text = "应用到全部分类"
-        self.setWindowTitle(f"分类设置 - {cat.label}")
+        self.setWindowTitle(f"面板设置 - {cat.label}")
         self.setMinimumWidth(360)
         self._build_ui()
 

@@ -1,8 +1,8 @@
-"""托盘右键菜单两级结构（3.2.8）。
+"""托盘右键菜单两级结构（3.2.9）。
 
 用户口径：任务栏图标右键菜单里"一个分类一个子菜单"太杂，收成两条入口——
-``打开面板 ▸ <分类...>`` 与 ``设置 ▸ 显示分类图标 ▸ <分类...>``；
-原来混在分类子菜单里的「隐藏」「重命名」删掉（图标右键设置浮窗里能做）。
+``打开面板 ▸ <分类...>`` 与 ``面板设置 ▸ <分类...>``（点分类弹出该分类的
+面板设置对话框）；原来混在分类子菜单里的「隐藏」「重命名」删掉。
 """
 
 from __future__ import annotations
@@ -54,12 +54,14 @@ class TrayMenuStructureTests(unittest.TestCase):
         for cat in CATS:
             self.assertNotIn(cat.label, labels, f"顶层不该再有分类子菜单: {labels}")
 
-    def test_top_level_has_open_panel_and_settings(self) -> None:
+    def test_top_level_has_open_panel_and_panel_settings(self) -> None:
         menu, _hits, menus = _build()
         self.addCleanup(menu.deleteLater)
         labels = _texts(menu)
+        self.assertEqual(menus.SETTINGS_MENU_TITLE, "面板设置")
         self.assertIn(menus.OPEN_PANEL_MENU_TITLE, labels)
         self.assertIn(menus.SETTINGS_MENU_TITLE, labels)
+        self.assertNotIn("设置", labels, "旧的「设置」条目要改成「面板设置」")
         # 两条入口都在分隔线之前、排在最上面
         self.assertEqual(labels[0], menus.OPEN_PANEL_MENU_TITLE)
         self.assertEqual(labels[1], menus.SETTINGS_MENU_TITLE)
@@ -73,21 +75,21 @@ class TrayMenuStructureTests(unittest.TestCase):
         sub.actions()[1].trigger()
         self.assertEqual(hits, [(menus.CAT_ACTION_OPEN_PANEL, "b")])
 
-    def test_settings_first_row_is_icon_picker(self) -> None:
+    def test_panel_settings_lists_categories_directly(self) -> None:
         menu, _hits, menus = _build()
         self.addCleanup(menu.deleteLater)
         settings = _sub(menu, menus.SETTINGS_MENU_TITLE)
-        self.assertIsNotNone(settings, "「设置」必须是带箭头的子菜单")
-        self.assertEqual(_texts(settings)[0], menus.SETTINGS_ICON_PICKER_TITLE)
-        picker = settings.actions()[0].menu()
-        self.assertIsNotNone(picker, "「显示分类图标」必须是带下拉箭头的子菜单")
-        self.assertEqual(_texts(picker), [c.label for c in CATS])
+        self.assertIsNotNone(settings, "「面板设置」必须是带箭头的子菜单")
+        self.assertEqual(_texts(settings), [c.label for c in CATS],
+                         "面板设置下一级要直接是分类名，中间不能再夹一层")
+        for action in settings.actions():
+            self.assertIsNone(action.menu(), "分类名应该是可点的条目，不是子菜单")
 
-    def test_choosing_category_in_settings_dispatches_settings_action(self) -> None:
+    def test_choosing_category_in_panel_settings_dispatches_settings_action(self) -> None:
         menu, hits, menus = _build()
         self.addCleanup(menu.deleteLater)
-        picker = _sub(menu, menus.SETTINGS_MENU_TITLE).actions()[0].menu()
-        picker.actions()[2].trigger()
+        settings = _sub(menu, menus.SETTINGS_MENU_TITLE)
+        settings.actions()[2].trigger()
         self.assertEqual(hits, [(menus.CAT_ACTION_SETTINGS, "c")])
 
     def test_hide_rename_and_open_folder_entries_are_gone(self) -> None:
@@ -111,19 +113,20 @@ class TrayMenuStructureTests(unittest.TestCase):
     def test_hidden_category_is_marked_but_still_listed(self) -> None:
         menu, _hits, menus = _build([_Cat("h", "系统硬件", visible=False)])
         self.addCleanup(menu.deleteLater)
-        sub = _sub(menu, menus.OPEN_PANEL_MENU_TITLE)
-        self.assertEqual(_texts(sub), ["系统硬件（已隐藏）"])
+        self.assertEqual(_texts(_sub(menu, menus.OPEN_PANEL_MENU_TITLE)),
+                         ["系统硬件（已隐藏）"])
+        self.assertEqual(_texts(_sub(menu, menus.SETTINGS_MENU_TITLE)),
+                         ["系统硬件（已隐藏）"])
 
     def test_no_categories_still_shows_both_entries(self) -> None:
         menu, _hits, menus = _build([])
         self.addCleanup(menu.deleteLater)
         self.assertIn(menus.OPEN_PANEL_MENU_TITLE, _texts(menu))
         self.assertIn(menus.SETTINGS_MENU_TITLE, _texts(menu))
-        panel_sub = _sub(menu, menus.OPEN_PANEL_MENU_TITLE)
-        self.assertEqual(_texts(panel_sub), [menus.EMPTY_CATEGORIES_HINT])
-        self.assertFalse(panel_sub.actions()[0].isEnabled(), "占位项不可点")
-        picker = _sub(menu, menus.SETTINGS_MENU_TITLE).actions()[0].menu()
-        self.assertEqual(_texts(picker), [menus.EMPTY_CATEGORIES_HINT])
+        for title in (menus.OPEN_PANEL_MENU_TITLE, menus.SETTINGS_MENU_TITLE):
+            sub = _sub(menu, title)
+            self.assertEqual(_texts(sub), [menus.EMPTY_CATEGORIES_HINT])
+            self.assertFalse(sub.actions()[0].isEnabled(), "占位项不可点")
 
     def test_global_entries_survive(self) -> None:
         menu, hits, menus = _build()
@@ -158,9 +161,9 @@ class _FakeOverlay:
 
 
 class TraySettingsRoutingTests(unittest.TestCase):
-    """托盘「设置 ▸ 显示分类图标 ▸ 分类」要落到那个图标的设置浮窗。"""
+    """托盘「面板设置 ▸ 分类」必须弹出该分类的面板设置对话框。"""
 
-    def _controller(self, overlay):
+    def _controller(self, overlay=None):
         from app.controller import AppController
 
         class Dummy:
@@ -171,35 +174,33 @@ class TraySettingsRoutingTests(unittest.TestCase):
             def apply_settings(self, cat_id):
                 self.calls.append(cat_id)
 
-        dummy = Dummy()
-        dummy.apply_settings = lambda cid: Dummy.calls.append(cid)
-        return AppController, dummy
+        return AppController, Dummy()
 
-    def test_opens_icon_quick_settings(self) -> None:
+    def test_dispatch_opens_panel_settings_dialog(self) -> None:
         qt_app()
-        AppController, dummy = self._controller(_FakeOverlay(ok=True))
-        AppController.open_icon_settings(dummy, "a")
-        self.assertEqual(dummy.desktop_icons.asked, ["a"])
-        self.assertEqual(dummy.calls, [], "浮窗开成功就不该再弹旧对话框")
+        AppController, dummy = self._controller()
+        AppController._category_action(dummy, "a", "settings")
+        self.assertEqual(dummy.calls, ["a"], "面板设置入口要直接弹面板设置对话框")
 
-    def test_falls_back_to_dialog_when_icon_missing(self) -> None:
+    def test_unknown_category_opens_nothing(self) -> None:
+        qt_app()
+        AppController, dummy = self._controller()
+        AppController._category_action(dummy, "nope", "settings")
+        self.assertEqual(dummy.calls, [])
+
+    def test_icon_quick_settings_remains_available_as_helper(self) -> None:
+        qt_app()
+        overlay = _FakeOverlay(ok=True)
+        AppController, dummy = self._controller(overlay)
+        AppController.open_icon_settings(dummy, "b")
+        self.assertEqual(overlay.asked, ["b"])
+        self.assertEqual(dummy.calls, [])
+
+    def test_icon_quick_settings_falls_back_to_dialog(self) -> None:
         qt_app()
         AppController, dummy = self._controller(_FakeOverlay(ok=False))
-        AppController.open_icon_settings(dummy, "b")
-        self.assertEqual(dummy.calls, ["b"])
-
-    def test_falls_back_to_dialog_when_overlay_raises(self) -> None:
-        qt_app()
-        AppController, dummy = self._controller(_FakeOverlay(boom=True))
         AppController.open_icon_settings(dummy, "c")
         self.assertEqual(dummy.calls, ["c"])
-
-    def test_unknown_category_is_ignored(self) -> None:
-        qt_app()
-        AppController, dummy = self._controller(_FakeOverlay(ok=True))
-        AppController.open_icon_settings(dummy, "nope")
-        self.assertEqual(dummy.desktop_icons.asked, [])
-        self.assertEqual(dummy.calls, [])
 
 
 class OverlayOpenSettingsTests(unittest.TestCase):

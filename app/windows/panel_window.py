@@ -87,7 +87,10 @@ SHOW_GRACE_S = GRACE_MS / 1000.0
 
 # -- v1.5 外观动画 ---------------------------------------------------------
 SCALE_START = 0.94        # 出现时从 94% 缩放到 100%
-FADE_IN_MS = 140          # 出现动画时长（OutCubic）
+# 出现动画时长：用户要求"放慢到现在的 0.7 倍速，帧率不变，要优雅的过渡"。
+# 原来是 140ms，140 / 0.7 ≈ 200ms。Qt 的动画统一按 ~16ms（≈60fps）推进，
+# 只拉长总时长、帧率不变 —— 所以是"更从容地展开"，不是"变卡"。
+FADE_IN_MS = 200
 FADE_OUT_MS = 80          # 关闭动画时长（可选）
 BLUR_DOWNSCALE = 8        # 模糊降采样倍数（1/8 → 平滑放大）
 RECAPTURE_DEBOUNCE_MS = 150   # 几何变化后重新截屏的去抖
@@ -187,7 +190,7 @@ class PanelWindow(QWidget):
         # 最近一次"失活事件"**发生**的单调时刻（秒），0.0 表示从未收到过失活事件。
         # ⚠️ 宽限判据必须用它，而不是 _check_deactivate 被调用时的 time.monotonic()：
         # singleShot(120ms) 让"检查时刻"必然晚于"事件时刻"，而 show() 之后主线程
-        # 并不空闲（毛玻璃截屏 6–12ms + 缩放淡入 140ms + 首次建 PanelModel ~293ms），
+        # 并不空闲（毛玻璃截屏 6–12ms + 缩放淡入 FADE_IN_MS + 首次建 PanelModel ~293ms），
         # 定时器完全可能被压到 300ms 之后才执行 → 打开手势造成的那次失活在检查时
         # 看起来"已经过了宽限"→ 面板一闪而过。这正是 P0-1 的同一场景。
         self._deactivate_at: float = 0.0
@@ -359,7 +362,7 @@ class PanelWindow(QWidget):
 
         注意：网格一旦固定成最终尺寸，布局会把这个尺寸当成面板的最小尺寸，
         窗口就再也缩不到 94% 了。所以这里同时把布局约束切成 ``SetNoConstraint``
-        （只影响动画这 140ms，结束时立刻还原），允许子控件临时溢出、被面板裁剪。
+        （只影响动画这 FADE_IN_MS，结束时立刻还原），允许子控件临时溢出、被面板裁剪。
         """
         layout = self.layout()
         if layout is not None:
@@ -400,7 +403,7 @@ class PanelWindow(QWidget):
         self._release_grid_layout()
 
     def animate_show(self) -> None:
-        """``show()`` **之后**调用：几何 94%→100%，背景 alpha 0→目标（140ms）。
+        """``show()`` **之后**调用：几何 94%→100%，背景 alpha 0→目标（FADE_IN_MS）。
 
         两个动画都是"属性动画"，与窗口透明度无关（硬约束）。
         """
@@ -685,7 +688,7 @@ class PanelWindow(QWidget):
         时间基准：**用失活事件的发生时刻 ``_deactivate_at``（由 ``event()`` /
         ``changeEvent()`` 打戳），而不是本函数被调用时的 ``time.monotonic()``。**
         ``singleShot(120ms)`` 本来就保证"检查时刻晚于事件时刻"，而 ``show()`` 之后
-        主线程并不空闲（毛玻璃截屏 + 140ms 淡入 + 首次建 ``PanelModel``），定时器被
+        主线程并不空闲（毛玻璃截屏 + FADE_IN_MS 淡入 + 首次建 ``PanelModel``），定时器被
         压到 300ms 之后执行是常态。用检查时刻判，就会把"打开它的那个手势造成的失活"
         误判成"用户走开了"，面板一闪而过。
         —— 「失活发生在什么时候」和「我们什么时候去检查它」是两件事。

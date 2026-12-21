@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -125,6 +126,34 @@ class DrawerMotionTests(unittest.TestCase):
         pw.animate_show()          # 未 prepare：直接把背景画满 + 解冻（幂等）
         self.assertEqual(pw.fade, 1.0)
         self.assertEqual(pw.grid.maximumSize().width(), 16777215)
+
+
+    # -- 4) 打开速度：0.7 倍速、靠"更多帧"而不是"跳帧" --------------------------
+
+    def test_open_animation_is_seventy_percent_speed(self) -> None:
+        """用户要求：打开速度约为原来的 0.7 倍（140ms → 140/0.7 = 200ms）。"""
+        self.assertEqual(FADE_IN_MS, 200)
+        self.assertAlmostEqual(140 / FADE_IN_MS, 0.7, places=2)
+        pw = self._panel(3, ROOMY)
+        self.assertEqual(pw._geom_anim.duration(), FADE_IN_MS)   # noqa: SLF001
+        self.assertEqual(pw._fade_anim.duration(), FADE_IN_MS)   # noqa: SLF001
+
+    def test_growth_is_many_small_steps_not_a_few_jumps(self) -> None:
+        """放慢必须靠更多帧，不能靠跳帧：展开过程中要看到足够多的中间尺寸。"""
+        pw = self._panel(24, SMALL)
+        target = QRect(pw.geometry())
+        pw.prepare_show(QRect(target.center().x(), target.center().y(), 1, 1))
+        pw.show()
+        pw.animate_show()
+        widths = set()
+        deadline = time.monotonic() + FADE_IN_MS / 1000.0 + 0.2
+        while time.monotonic() < deadline:
+            qt_app().processEvents()
+            widths.add(pw.width())
+            time.sleep(0.008)
+        self.assertGreaterEqual(len(widths), 6,
+                                f"中间帧太少（{sorted(widths)}）= 用跳帧换慢速")
+        self.assertEqual(pw.geometry(), target)
 
 
 if __name__ == "__main__":

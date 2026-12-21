@@ -5,7 +5,7 @@
 
 输出三类证据：
 1. 毛玻璃底图的**实测耗时**（毫秒，逐次列出）+ 是否真的拿到了底图；
-2. 淡入动画从 ``show()`` 到 ``fade == 1.0`` 的实际耗时（应 ≈140ms）；
+2. 淡入动画从 ``show()`` 到 ``fade == 1.0`` 的实际耗时（应 ≈FADE_IN_MS）；
 3. 悬停前后的渲染像素差异（并落盘 PNG 供肉眼复核）。
 
 现场保护：``app.paths`` 全程指向临时沙箱，真实 ``%USERPROFILE%\\DeskCountChen``
@@ -123,7 +123,7 @@ def measure_blur(app, cat, icons: IconCache, out_dir: Path) -> None:
              "（grabWindow 是 GDI BitBlt，单次抖动 5–13ms；整屏抓取则是 25–29ms）")
         info("阶段拆分",
              "grabWindow ≈ 6–8ms（系统开销，不可优化），降采样+放大 ≈ 0.95ms（我们自己的代码）")
-        # 判据口径：这次抓取是**一次性**的，且发生在 show() 之前、140ms 淡入动画
+        # 判据口径：这次抓取是**一次性**的，且发生在 show() 之前、淡入动画（FADE_IN_MS）
         # 开始之前，用户此时还看不到面板。因此合理预算是「一个 60Hz 帧」=16.7ms，
         # 而不是更严的数字；median 的抖动主要来自 GDI BitBlt 本身（±5ms）。
         check("单次模糊耗时（中位数）< 16.7ms（一个 60Hz 帧）",

@@ -227,7 +227,13 @@ class PanelGrid(QListView):
         self.setWrapping(True)
         self.setSpacing(2)
         self._apply_item_px()
-        self.setStyleSheet("QListView { background: transparent; border: none; }")
+        # 滚动条：默认完全不出现（横向永远不需要，靠换行）。真的装不下时才由
+        # :meth:`refresh_scroll_indicator` 打开一条 6px 的细条。
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scrollbar_visible = False
+        self._scroll_locked = False     # True = 面板缩放动画中，一律不许出滚动条
+        self._apply_grid_style()
         self.viewport().setAutoFillBackground(False)
 
         self.delegate = JiggleDelegate(self)
@@ -272,6 +278,11 @@ class PanelGrid(QListView):
         self._structure_timer.setInterval(0)
         self._structure_timer.timeout.connect(self._emit_order)
         self._last_emitted_order: list[str | None] = []
+
+        self._scroll_check = QTimer(self)
+        self._scroll_check.setSingleShot(True)
+        self._scroll_check.setInterval(0)
+        self._scroll_check.timeout.connect(self.refresh_scroll_indicator)
 
         self.viewport().installEventFilter(self)
 
@@ -332,6 +343,71 @@ class PanelGrid(QListView):
     def _apply_item_px(self) -> None:
         self.setIconSize(QSize(self.item_px, self.item_px))
         self.setGridSize(QSize(self.item_px + 42, self.item_px + 34))
+
+    # -- 滚动条：只在真的装不下时出现，且永远是细条 --------------------------
+
+    def _apply_grid_style(self) -> None:
+        """网格样式 + 细滚动条样式（深/浅背景都用半透明灰，不抢视线）。"""
+        self.setStyleSheet(
+            "QListView { background: transparent; border: none; }"
+            "QScrollBar:vertical { background: transparent; width: 6px; margin: 0; }"
+            "QScrollBar::handle:vertical { background: rgba(128,128,128,110);"
+            " border-radius: 3px; min-height: 28px; }"
+            "QScrollBar::handle:vertical:hover { background: rgba(128,128,128,180); }"
+            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical"
+            " { height: 0; border: none; background: transparent; }"
+            "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical"
+            " { background: transparent; }"
+            "QScrollBar:horizontal { height: 0; }"
+            "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal"
+            " { width: 0; border: none; background: transparent; }"
+        )
+
+    def set_scroll_indicator(self, visible: bool) -> None:
+        """显示 / 隐藏竖向滚动条（横向永远关着：图标靠换行）。"""
+        self._scrollbar_visible = bool(visible)
+        policy = (Qt.ScrollBarPolicy.ScrollBarAsNeeded if visible
+                  else Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        if self.verticalScrollBarPolicy() != policy:
+            self.setVerticalScrollBarPolicy(policy)
+
+    def scroll_indicator_visible(self) -> bool:
+        """当前是否允许显示竖向滚动条（单测断言用）。"""
+        return self._scrollbar_visible
+
+    def content_overflows(self) -> bool:
+        """当前尺寸下内容是否真的超出可视区（按最后一格的实际落位判断）。"""
+        model = self.panel_model.model if self.panel_model is not None else None
+        if model is None:
+            return False
+        rows = model.rowCount()
+        if rows <= 0:
+            return False
+        last = self.visualRect(model.index(rows - 1, 0))
+        if not last.isValid():
+            return False
+        return last.bottom() > self.viewport().rect().bottom()
+
+    def lock_scroll_indicator(self, locked: bool) -> None:
+        """锁住滚动条：面板缩放动画期间一律不出（解锁后再按需判定）。"""
+        self._scroll_locked = bool(locked)
+        if self._scroll_locked:
+            self.set_scroll_indicator(False)
+
+    def refresh_scroll_indicator(self) -> None:
+        """只有在"展开后也确实装不下"时才让滚动条出现。
+
+        面板从小到大扩散的动画期间调用方会先锁住（见 ``PanelWindow``），否则
+        每帧变窄都会换行、滚动条一闪一闪，非常难看。
+        """
+        if self._scroll_locked:
+            self.set_scroll_indicator(False)
+            return
+        try:
+            self.updateGeometries()   # 先让网格按当前尺寸排完，visualRect 才准
+        except Exception:  # noqa: BLE001 - 纯保护，Qt 版本差异不该影响面板
+            pass
+        self.set_scroll_indicator(self.content_overflows())
 
     def reload_entries(self, entries: list[Entry], selected_names=(),
                        slots: list[str | None] | None = None) -> None:
@@ -649,3 +725,9 @@ class PanelGrid(QListView):
     def mousePressEvent(self, event) -> None:  # noqa: N802
         # 保持 QListView 原生行为（选择/框选），拖拽在手势状态机与 dropEvent 里
         super().mousePressEvent(event)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        # 面板拉伸 / 动画结束后尺寸变了：重新判定要不要滚动条（去抖到下一轮事件）
+        if self._scroll_check is not None and not self._scroll_check.isActive():
+            self._scroll_check.start()

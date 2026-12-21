@@ -60,6 +60,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
+    QLayout,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -94,6 +95,9 @@ RECAPTURE_DEBOUNCE_MS = 150   # 几何变化后重新截屏的去抖
 REASON_DEACTIVATE = "deactivate"
 REASON_ESC = "esc"
 REASON_PROGRAMMATIC = "programmatic"
+
+# QWidget 的"尺寸自由"上限（Qt 用法：把 min/max 都设成它 = 解除固定尺寸）
+GRID_FLEX_MAX = 16777215
 
 
 def _edge_cursor(edge: str) -> Qt.CursorShape:
@@ -190,6 +194,8 @@ class PanelWindow(QWidget):
         self._last_blur_ms: float = 0.0
         self._final_geom = QRect()
         self._anim_start_geom = QRect()
+        # 动画期间是否把网格钉在"展开后"的尺寸上（见 _freeze_grid_layout）
+        self._grid_frozen = False
 
         # 网格
         self.grid = PanelGrid(item_px=item_px, icon_cache=icon_cache,
@@ -250,6 +256,7 @@ class PanelWindow(QWidget):
         self._geom_anim = QPropertyAnimation(self, b"geometry", self)
         self._geom_anim.setDuration(FADE_IN_MS)
         self._geom_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._geom_anim.finished.connect(self._on_geom_anim_finished)
         self._fade_anim = QVariantAnimation(self)
         self._fade_anim.setDuration(FADE_IN_MS)
         self._fade_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
@@ -334,10 +341,63 @@ class PanelWindow(QWidget):
         self._backdrop = self._capture_backdrop()
         origin = self._scale_origin(anchor_rect)
         self._anim_start_geom = scaled_rect(self._final_geom, origin, SCALE_START)
+        # 先按最终尺寸把网格排好并钉住：缩放动画期间只让窗口长大，内容不再重排
+        self._freeze_grid_layout()
         self._fade = 0.0
         self._fade_pending = True
         self.setGeometry(self._anim_start_geom)
         self.update()
+
+    def _freeze_grid_layout(self) -> None:
+        """把网格按"展开后"的尺寸先排一次并钉住，动画期间不再逐帧重排。
+
+        为什么：几何动画每改一次窗口尺寸，``QListView`` 都要重新换行排布 + 重绘
+        所有图标（图标一多就直接掉帧）；而且刚展开时面板还窄，同一批图标被挤成
+        更多行，竖向滚动条会在动画中途冒出来闪一下。先按最终几何排完、把网格
+        尺寸固定住，动画就只剩"窗口在长大、内容被窗口边界裁掉"，既不掉帧也不会
+        再出现半路的滚动条。
+
+        注意：网格一旦固定成最终尺寸，布局会把这个尺寸当成面板的最小尺寸，
+        窗口就再也缩不到 94% 了。所以这里同时把布局约束切成 ``SetNoConstraint``
+        （只影响动画这 140ms，结束时立刻还原），允许子控件临时溢出、被面板裁剪。
+        """
+        layout = self.layout()
+        if layout is not None:
+            layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+        self.setGeometry(self._final_geom)
+        if layout is not None:
+            layout.activate()
+        size = self.grid.size()
+        if size.width() <= 0 or size.height() <= 0:
+            return
+        self.grid.lock_scroll_indicator(True)       # 动画期间绝不出滚动条
+        self.grid.setFixedSize(size)
+        self._grid_frozen = True
+        # 预热一帧：把图标/文字的首次绘制成本挪到 show() 之前，
+        # 免得动画第一帧才去解码图标，肉眼看到"卡一下"。
+        try:
+            self.grid.viewport().grab()
+        except Exception:  # noqa: BLE001 - 预热失败只影响观感，不能影响打开
+            pass
+
+    def _release_grid_layout(self) -> None:
+        """动画结束：解除网格的固定尺寸与临时布局约束，再按"真的装不下"决定滚动条。"""
+        if not self._grid_frozen:
+            return
+        self._grid_frozen = False
+        self.grid.setMinimumSize(0, 0)
+        self.grid.setMaximumSize(GRID_FLEX_MAX, GRID_FLEX_MAX)
+        layout = self.layout()
+        if layout is not None:
+            layout.setSizeConstraint(QLayout.SizeConstraint.SetDefaultConstraint)
+            layout.activate()
+        self.grid.lock_scroll_indicator(False)
+        self.grid.refresh_scroll_indicator()
+        self.grid.viewport().update()
+
+    def _on_geom_anim_finished(self) -> None:
+        self.setGeometry(self._final_geom)   # 动画收尾对齐，避免半像素残留
+        self._release_grid_layout()
 
     def animate_show(self) -> None:
         """``show()`` **之后**调用：几何 94%→100%，背景 alpha 0→目标（140ms）。
@@ -347,6 +407,7 @@ class PanelWindow(QWidget):
         if not self._fade_pending:
             # 没走 prepare_show（例如单测直接 show）→ 直接把背景画满
             self._fade = 1.0
+            self._release_grid_layout()
             self.update()
             return
         self._fade_pending = False
@@ -519,6 +580,10 @@ class PanelWindow(QWidget):
             return      # 完全透明：不画背景（子控件照常由 Qt 自己绘制）
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        # 缩放动画期间关掉平滑缩放：底图每帧都要按当前 rect 拉伸一次，
+        # 双线性重采样在 60fps 下是实打实的开销，而且 94%→100% 的差别肉眼难辨。
+        animating = self._geom_anim.state() == QPropertyAnimation.State.Running
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, not animating)
         p.setOpacity(self._fade)   # painter 级透明度：只影响背景层，不影响子控件
         r = float(self.cat.radius)
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)

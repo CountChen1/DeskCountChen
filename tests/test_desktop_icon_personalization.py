@@ -525,8 +525,12 @@ class QuickSettingsTests(unittest.TestCase):
         self.assertNotIn("pad_px", metrics[0])
         self.assertEqual(metrics[1]["font_px"], 22)
         self.assertEqual((cfg.slot_for("cat_a").content_px, cfg.slot_for("cat_a").font_px), (48, 22))
-        self._button(widget, "图标大小与文字恢复默认").click()
-        self.assertTrue(calls[-1][1].get("reset"))
+        # 「图标大小与文字恢复默认」按钮已按用户要求删除，改为「恢复图标默认参数」
+        self._button(widget, "恢复图标默认参数").click()
+        self.assertEqual(calls[-1][0], ContextMenuBuilder.ACTION_SET_ICON_OPACITY,
+                         "恢复图标默认参数：先落图标大小，再把图标透明度恢复成 100")
+        self.assertEqual(calls[-1][1].get("opacity"), 100)
+        self.assertEqual(cfg.slot_for("cat_a").content_px, 64)
 
     def test_icon_size_slider_applies_to_all_when_checked(self) -> None:
         """「应用至全局」必须把图标大小 / 文字大小也一起推到所有图标。"""

@@ -263,11 +263,97 @@ class QuickSettingsLayoutTests(unittest.TestCase):
 
     def test_apply_all_checkbox_mentions_new_options(self) -> None:
         panel = self._panel()
-        # 勾选框文字精简成短标题，范围写在下面的说明行与 tooltip 里
-        text = panel._apply_all.text() + panel._apply_all_detail.text()
-        self.assertIn("边框颜色", text)
-        self.assertIn("文字透明度", text)
+        # 勾选框只留短标题，「应用至全局」下方不再有那段范围解释
+        self.assertEqual(panel._apply_all.text(), "应用至全局")
+        self.assertFalse(hasattr(panel, "_apply_all_detail"))
         self.assertIn("边框颜色", panel._apply_all.toolTip())
+
+
+class ResetButtonsTest(unittest.TestCase):
+    """三个「恢复默认」按钮：图标参数 / 背景 / 文字颜色（连带文字透明度）。"""
+
+    def _panel(self, calls: list):
+        from app.desktop_icons.quick_settings import IconQuickSettings
+
+        cfg, win = _ring_scene()
+        self.addCleanup(win.close)
+        panel = IconQuickSettings(
+            cat_id=RING_CATS[0].id,
+            cat_label=str(getattr(RING_CATS[0], "label", "") or "分类"),
+            config=cfg,
+            categories=RING_CATS,
+            dispatch=lambda action, value: calls.append((action, value)),
+        )
+        self.addCleanup(panel.close)
+        return panel, cfg
+
+    @staticmethod
+    def _row_of(panel, widget) -> int:
+        body = panel._body
+        for i in range(body.count()):
+            item = body.itemAt(i)
+            if item.layout() is not None:
+                lay = item.layout()
+                for j in range(lay.count()):
+                    if lay.itemAt(j).widget() is widget:
+                        return i
+            elif item.widget() is widget:
+                return i
+        return -1
+
+    def test_font_slider_sits_in_label_section_and_is_named_wen_zi_da_xiao(self) -> None:
+        panel, _cfg = self._panel([])
+        # 名字就叫「文字大小」，且排在「文字透明度」下面（属于图标文字区）
+        self.assertGreater(
+            self._row_of(panel, panel._font_slider),
+            self._row_of(panel, panel._label_opacity_slider),
+        )
+        body = panel._body
+        labels = [w.text() for w in panel.findChildren(type(panel._name_label))]
+        self.assertIn("文字大小", labels)
+        self.assertNotIn("图标下方文字大小", labels)
+        self.assertNotIn("图标大小、文字大小（只改内容，不改边框）", labels)
+        self.assertTrue(body.count() > 0)
+
+    def test_reset_icon_defaults_sets_size_and_opacity(self) -> None:
+        calls: list = []
+        panel, cfg = self._panel(calls)
+        panel._pad_slider.setValue(96)
+        panel._icon_opacity_slider.setValue(30)
+        calls.clear()
+        panel._reset_icon_defaults()
+        metrics = [v for a, v in calls if a == ContextMenuBuilder.ACTION_SET_ICON_METRICS]
+        opacity = [v for a, v in calls if a == ContextMenuBuilder.ACTION_SET_ICON_OPACITY]
+        self.assertTrue(metrics and "icon_px" in metrics[-1])
+        self.assertEqual(metrics[-1]["icon_px"], 64, "图标大小回默认 64")
+        self.assertEqual(opacity[-1]["opacity"], 100, "图标透明度回 100")
+
+    def test_reset_background_restores_default_style_and_opacity(self) -> None:
+        calls: list = []
+        panel, cfg = self._panel(calls)
+        calls.clear()
+        panel._reset_background()
+        payload = [v for a, v in calls if a == ContextMenuBuilder.ACTION_SET_ICON_BACKGROUND]
+        self.assertTrue(payload)
+        self.assertEqual(payload[-1]["style"], "glass")
+        self.assertEqual(payload[-1]["opacity"], 55)
+        self.assertEqual(payload[-1]["color"], cfg.background_color)
+
+    def test_reset_label_color_clears_color_and_restores_opacity(self) -> None:
+        calls: list = []
+        panel, cfg = self._panel(calls)
+        panel._label_opacity_slider.setValue(25)
+        calls.clear()
+        panel._reset_label_color()
+        colors = [v for a, v in calls if a == ContextMenuBuilder.ACTION_SET_ICON_LABEL_COLOR]
+        opacity = [v for a, v in calls if a == ContextMenuBuilder.ACTION_SET_ICON_LABEL_OPACITY]
+        self.assertIsNone(colors[-1]["color"], "恢复默认文字颜色 = 回到自动")
+        self.assertEqual(opacity[-1]["opacity"], 100, "同时把文字透明度重置为 100")
+
+    def test_auto_color_button_leaves_no_auto_text(self) -> None:
+        panel, _cfg = self._panel([])
+        panel._set_label_color(None)
+        self.assertEqual(panel._label_color_name.text(), "", "自动颜色时不要显示字样")
 
 
 class ActionWiringTests(unittest.TestCase):

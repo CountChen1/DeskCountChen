@@ -47,6 +47,8 @@ from app.desktop_icons import (
 )
 from app.desktop_icons import capacity
 from app.desktop_icons.config import (
+    DEFAULT_BACKGROUND_COLOR,
+    DEFAULT_BACKGROUND_OPACITY,
     FONT_MAX_PX,
     FONT_MIN_PX,
 )
@@ -241,17 +243,24 @@ class IconQuickSettings(QWidget):
             mode_row.addWidget(btn)
         body.addLayout(mode_row)
 
-        # -- 图标图片（两个按钮跟在标题行右边） ----------------------------------
+        # -- 图标图片：三个按钮紧跟标题（用户要求往左排，不推到最右） -----------
         pick = QPushButton("选择图片")
         pick.setToolTip("选一张图片，裁剪 / 放大缩小 / 旋转后保存，即成为这个分类的图标")
         pick.setStyleSheet(_BTN_QSS)
         pick.clicked.connect(self._choose_image)
         reset_image = QPushButton("恢复默认图标")
+        reset_image.setToolTip("图标图片换回内置的默认图标")
         reset_image.setStyleSheet(_BTN_QSS)
         reset_image.clicked.connect(self._reset_image)
-        body.addLayout(self._section_row("图标图片", [pick, reset_image]))
-        # -- 图标大小 / 文字大小 -------------------------------------------------
-        body.addWidget(self._section("图标大小、文字大小（只改内容，不改边框）"))
+        reset_icon = QPushButton("恢复图标默认参数")
+        reset_icon.setToolTip("恢复图标大小、图标透明度的默认设置")
+        reset_icon.setStyleSheet(_BTN_QSS)
+        reset_icon.clicked.connect(self._reset_icon_defaults)
+        body.addLayout(
+            self._section_row("图标图片", [pick, reset_image, reset_icon])
+        )
+
+        # -- 图标大小 -----------------------------------------------------------
         content_now = slot_content(slot, int(getattr(config, "icon_px", DEFAULT_ICON_PX) or DEFAULT_ICON_PX))
         if not content_now:
             content_now = slot_px(slot, int(getattr(config, "icon_px", DEFAULT_ICON_PX) or DEFAULT_ICON_PX))
@@ -268,11 +277,6 @@ class IconQuickSettings(QWidget):
                 "只缩放扇形里的图标，扇形大小不变（超出扇形的部分自动收在扇形内）。\n"
                 "圆环整体大小：把鼠标移到扇形边框上按住 Ctrl 拖动。"
             )
-        font_now = slot.font_px if slot is not None and slot.font_px is not None else DEFAULT_FONT_PX
-        self._font_slider = self._slider_row(
-            "图标下方文字大小", FONT_MIN_PX, FONT_MAX_PX, font_now, self._on_font_changed
-        )
-        self._font_slider.setToolTip("只改文字字号，边框高度不变；超出文字行的部分自动裁掉。")
 
         # -- 图标透明度（只作用于图标图片，与下面的背景透明度无关）----------------
         self._icon_opacity_slider = self._slider_row(
@@ -283,12 +287,6 @@ class IconQuickSettings(QWidget):
             "只调节图标图片本身的不透明度（0 = 看不见，100 = 完全不透明），"
             "不改背景、不改文字"
         )
-
-        # 恢复默认放在透明度之后（用户指定的顺序）
-        reset_metrics = QPushButton("图标大小与文字恢复默认")
-        reset_metrics.setStyleSheet(_BTN_QSS)
-        reset_metrics.clicked.connect(self._reset_metrics)
-        body.addWidget(reset_metrics, 0, Qt.AlignmentFlag.AlignLeft)
 
         # -- 图标背景（透明 / 玻璃 / 设置颜色 都在标题行右边） -------------------
         style, color, opacity = config.icon_background(self._cat_id)
@@ -311,6 +309,13 @@ class IconQuickSettings(QWidget):
         pick_color.setStyleSheet(_BTN_QSS)
         pick_color.clicked.connect(self._choose_color)
         bg_widgets.append(pick_color)
+
+        reset_bg = QPushButton("恢复默认背景")
+        reset_bg.setToolTip("把图标背景恢复成默认的玻璃样式、默认颜色与默认透明度")
+        reset_bg.setStyleSheet(_BTN_QSS)
+        reset_bg.clicked.connect(self._reset_background)
+        bg_widgets.append(reset_bg)
+
         self._color_name = QLabel("")
         self._color_name.setObjectName("value")
         bg_widgets.append(self._color_name)
@@ -329,10 +334,16 @@ class IconQuickSettings(QWidget):
         auto_label.setToolTip("跟随背景亮度自动取深色 / 浅色文字")
         auto_label.setStyleSheet(_BTN_QSS)
         auto_label.clicked.connect(lambda _checked=False: self._set_label_color(None))
+        reset_label = QPushButton("恢复默认文字颜色")
+        reset_label.setToolTip("文字颜色恢复自动，并把文字透明度一起恢复成 100%")
+        reset_label.setStyleSheet(_BTN_QSS)
+        reset_label.clicked.connect(self._reset_label_color)
         self._label_color_name = QLabel("")
         self._label_color_name.setObjectName("value")
         body.addLayout(
-            self._section_row("图标文字", [label_color_btn, auto_label, self._label_color_name])
+            self._section_row(
+                "图标文字", [label_color_btn, auto_label, reset_label, self._label_color_name]
+            )
         )
 
         # 文字透明度：只作用于文字本身
@@ -344,6 +355,13 @@ class IconQuickSettings(QWidget):
             "只调节图标下方文字的不透明度（0 = 看不见，100 = 完全不透明），"
             "不改图标、不改背景"
         )
+
+        # 文字大小：改的是图标下方文字，所以放在图标文字区的最下方（用户指定位置）
+        font_now = slot.font_px if slot is not None and slot.font_px is not None else DEFAULT_FONT_PX
+        self._font_slider = self._slider_row(
+            "文字大小", FONT_MIN_PX, FONT_MAX_PX, font_now, self._on_font_changed
+        )
+        self._font_slider.setToolTip("只改文字字号，边框高度不变；超出文字行的部分自动裁掉。")
 
         # -- 边框 ---------------------------------------------------------------
         # 无边框模式这一行右边放"边框颜色"按钮（用户指定位置）
@@ -379,13 +397,6 @@ class IconQuickSettings(QWidget):
         )
         self._apply_all.toggled.connect(self._on_apply_all_toggled)
         body.addWidget(self._apply_all)
-        self._apply_all_detail = QLabel(
-            "图标大小 / 文字大小 / 图标透明度 / 文字透明度 / 背景 / "
-            "背景透明度 / 文字颜色 / 边框颜色 / 无边框"
-        )
-        self._apply_all_detail.setObjectName("value")
-        self._apply_all_detail.setWordWrap(True)
-        body.addWidget(self._apply_all_detail)
 
         # -- 隐藏 / 恢复 ---------------------------------------------------------
         body.addWidget(self._section("图标"))
@@ -624,16 +635,13 @@ class IconQuickSettings(QWidget):
         return label
 
     def _section_row(self, text: str, widgets: list[QWidget]) -> QHBoxLayout:
-        """一节标题 + 右侧同一行的按钮（精简面板高度用）。
-
-        标题占左边、控件靠右排；控件多到放不下时标题会被压缩，按钮优先完整显示。
-        """
+        """一节标题 + 紧跟其后的按钮（精简面板高度用；按钮靠左排，不推到最右）。"""
         row = QHBoxLayout()
         row.setSpacing(6)
         row.addWidget(self._section(text))
-        row.addStretch(1)
         for widget in widgets:
             row.addWidget(widget)
+        row.addStretch(1)
         return row
 
     # -- 内部：第一行的「重命名 / 保存重命名」 ---------------------------------
@@ -769,19 +777,30 @@ class IconQuickSettings(QWidget):
             },
         )
 
-    def _reset_metrics(self) -> None:
+    def _reset_icon_defaults(self) -> None:
+        """「恢复图标默认参数」：图标大小与图标透明度回到默认，文字不动。"""
+        slot = self._config.slot_for(self._cat_id)
+        icon_default = slot_px(
+            slot, int(getattr(self._config, "icon_px", DEFAULT_ICON_PX) or DEFAULT_ICON_PX)
+        )
         self._live(
             ContextMenuBuilder.ACTION_SET_ICON_METRICS,
             {
                 "cat_id": self._cat_id,
-                "reset": True,
+                "icon_px": int(icon_default),
                 "apply_all": self._apply_all.isChecked(),
             },
         )
-        slot = self._config.slot_for(self._cat_id)
-        icon_default = slot_px(slot, int(getattr(self._config, "icon_px", DEFAULT_ICON_PX) or DEFAULT_ICON_PX))
         self._set_slider(self._pad_slider, int(icon_default), f"{int(icon_default)}")
-        self._set_slider(self._font_slider, DEFAULT_FONT_PX, f"{DEFAULT_FONT_PX}")
+        self._live(
+            ContextMenuBuilder.ACTION_SET_ICON_OPACITY,
+            {
+                "cat_id": self._cat_id,
+                "opacity": 100,
+                "apply_all": self._apply_all.isChecked(),
+            },
+        )
+        self._set_slider(self._icon_opacity_slider, 100, "100")
 
     # -- 内部：背景 / 透明度 ----------------------------------------------------
 
@@ -883,7 +902,7 @@ class IconQuickSettings(QWidget):
         self._color_name.setText(current.name().upper() if current.isValid() else "")
         self._borderless.setChecked(bool(self._config.icon_borderless(self._cat_id)))
         label_color = self._config.icon_label_color(self._cat_id)
-        self._label_color_name.setText(str(label_color).upper() if label_color else "自动")
+        self._label_color_name.setText(str(label_color).upper() if label_color else "")
         self._set_slider(
             self._label_opacity_slider,
             int(self._config.icon_label_opacity(self._cat_id)),
@@ -932,6 +951,14 @@ class IconQuickSettings(QWidget):
         if chosen:
             self._set_color(chosen)
 
+    def _reset_background(self) -> None:
+        """「恢复默认背景」：样式 / 颜色 / 透明度都回到程序默认（玻璃 + 默认色 + 55%）。"""
+        config = self._config
+        style = str(getattr(config, "background_style", "glass") or "glass")
+        color = str(getattr(config, "background_color", DEFAULT_BACKGROUND_COLOR) or DEFAULT_BACKGROUND_COLOR)
+        opacity = int(getattr(config, "background_opacity", DEFAULT_BACKGROUND_OPACITY) or DEFAULT_BACKGROUND_OPACITY)
+        self._set_background({"style": style, "color": color, "opacity": opacity})
+
     def _choose_label_color(self) -> None:
         """图标下方文字颜色：直接进取色器。"""
         current = self._config.icon_label_color(self._cat_id)
@@ -945,7 +972,17 @@ class IconQuickSettings(QWidget):
             {"cat_id": self._cat_id, "color": color, "apply_all": self._apply_all.isChecked()},
         )
         label_color = self._config.icon_label_color(self._cat_id)
-        self._label_color_name.setText(str(label_color).upper() if label_color else "自动")
+        # 自动（跟随背景亮度）时不写任何字样，只在选了具体颜色时显示色值
+        self._label_color_name.setText(str(label_color).upper() if label_color else "")
+
+    def _reset_label_color(self) -> None:
+        """「恢复默认文字颜色」：颜色回自动，并把文字透明度一起恢复成 100%。"""
+        self._set_label_color(None)
+        self._live(
+            ContextMenuBuilder.ACTION_SET_ICON_LABEL_OPACITY,
+            {"cat_id": self._cat_id, "opacity": 100, "apply_all": self._apply_all.isChecked()},
+        )
+        self._set_slider(self._label_opacity_slider, 100, "100%")
 
     def _on_label_opacity_changed(self, value: int) -> None:
         self._live(

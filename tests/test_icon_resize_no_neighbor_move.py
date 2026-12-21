@@ -114,6 +114,38 @@ class RowResizeKeepsNeighborsTests(_Base):
         )
 
 
+class ResetFrameTests(_Base):
+    """「恢复边框尺寸」：宽高回默认，其余图标一动不动。"""
+
+    def test_reset_restores_default_and_keeps_neighbors(self) -> None:
+        overlay = self._overlay(MODE_ROW)
+        original = self._positions(overlay)
+        self._resize(overlay, "cat_b", 46, 30)
+        stretched = self._positions(overlay)
+        self.assertNotEqual(stretched["cat_b"][2], original["cat_b"][2])
+
+        overlay.reset_icon_frame("cat_b")
+        after = self._positions(overlay)
+        self.assertEqual(after["cat_b"][2:], original["cat_b"][2:], "宽高要回到默认")
+        self.assertEqual(after["cat_b"][:2], original["cat_b"][:2], "左上角也回原位")
+        for cat_id in ("cat_a", "cat_c", "cat_d"):
+            self.assertEqual(after[cat_id], original[cat_id], f"{cat_id} 不该被动到")
+
+    def test_reset_all_applies_to_every_icon(self) -> None:
+        overlay = self._overlay(MODE_ROW)
+        original = self._positions(overlay)
+        self._resize(overlay, "cat_a", 40, 20)
+        self._resize(overlay, "cat_c", 30, 10)
+        overlay.reset_icon_frame("cat_a", apply_all=True)
+        self.assertEqual(self._positions(overlay), original, "全部恢复后就是默认那排")
+
+    def test_unknown_category_is_ignored(self) -> None:
+        overlay = self._overlay(MODE_ROW)
+        before = self._positions(overlay)
+        overlay.reset_icon_frame("cat_ghost")
+        self.assertEqual(self._positions(overlay), before)
+
+
 class ColumnResizeKeepsNeighborsTests(_Base):
     def test_taller_icon_does_not_push_neighbors(self) -> None:
         overlay = self._overlay(MODE_COLUMN)

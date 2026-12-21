@@ -237,6 +237,34 @@ class QuickSettingsLayoutTests(unittest.TestCase):
             "边框颜色按钮必须在无边框模式的右边",
         )
 
+    def test_border_reset_button_sits_below_border_color(self) -> None:
+        """「恢复边框尺寸」压在「边框颜色」正下方（同一列、下一行）。"""
+        panel = self._panel()
+        grid = panel._border_grid
+        positions: dict[object, tuple[int, int]] = {}
+        for index in range(grid.count()):
+            item = grid.itemAt(index)
+            widget = item.widget()
+            if widget is not None:
+                row, col, _rs, _cs = grid.getItemPosition(index)
+                positions[widget] = (row, col)
+        color_row, color_col = positions[panel._border_color_btn]
+        reset_row, reset_col = positions[panel._reset_frame_btn]
+        self.assertEqual(reset_col, color_col, "要和边框颜色同一列（正下方）")
+        self.assertEqual(reset_row, color_row + 1, "要正好在下一行")
+        self.assertEqual(panel._reset_frame_btn.text(), "恢复边框尺寸")
+        self.assertEqual(positions[panel._borderless][0], color_row, "无边框模式仍在同一行")
+
+    def test_border_reset_dispatches_frame_action(self) -> None:
+        panel = self._panel()
+        calls: list[tuple[str, object]] = []
+        panel._dispatch = lambda action, value: calls.append((action, value))
+        panel._apply_all.setChecked(False)
+        panel._reset_frame_btn.click()
+        self.assertEqual(calls[0][0], "reset_icon_frame")
+        self.assertEqual(calls[0][1]["cat_id"], RING_CATS[0].id)
+        self.assertFalse(calls[0][1]["apply_all"])
+
     def test_label_opacity_slider_exists_below_label_color(self) -> None:
         panel = self._panel()
         self.assertIsNotNone(panel._label_opacity_slider)

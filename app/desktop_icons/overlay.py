@@ -953,6 +953,41 @@ class DesktopIconOverlay(QObject):
             lambda: self.config.set_icon_style(cat_id, size_px=int(width), h_px=int(height)),
         )
 
+    def reset_icon_frame(self, cat_id: str, apply_all: bool = False) -> None:
+        """把图标边框尺寸恢复默认：宽高都回退，回到和整组一致的正方形。
+
+        - 只恢复这一个：清掉它自己的钉位偏移（回到默认槽位），其余图标保持原地，
+          这样"缩回去"之后它不会吊在半空、别的图标也不跟着跑；
+        - ``apply_all``：全部图标一起恢复尺寸与默认位置，整组按默认重排。
+        锁定布局不拦这个：它是设置项，不是拖动。
+        """
+        if self._stopped:
+            return
+        if apply_all:
+            for slot in self.config.slots:
+                target = str(getattr(slot, "cat_id", "") or "")
+                if target:
+                    self.config.set_icon_style(target, size_px=0, h_px=0)
+                slot.offset_x, slot.offset_y = 0, 0
+                slot.has_offset = False
+            self._schedule_save()
+            self.apply_layout()
+            return
+        if not cat_id or self.config.slot_for(cat_id) is None:
+            return
+        before = dict(self._placements)
+        before.pop(cat_id, None)
+        self._resize_preview.pop(cat_id, None)
+        self.config.set_icon_style(cat_id, size_px=0, h_px=0)
+        slot = self.config.slot_for(cat_id)
+        if slot is not None:
+            slot.offset_x, slot.offset_y = 0, 0
+            slot.has_offset = False
+        if self.config.mode in (MODE_ROW, MODE_COLUMN):
+            self._pin_layout(cat_id, before, None)
+        self._schedule_save()
+        self.apply_layout()
+
     def _change_icon_geometry(self, cat_id: str, mutate) -> None:
         """改了一个图标的外框尺寸（缩放 / 字号）后落盘并重排。
 
@@ -1612,6 +1647,11 @@ class DesktopIconOverlay(QObject):
         elif action == ContextMenuBuilder.ACTION_SET_ICON_BORDERLESS:
             if isinstance(value, dict):
                 self.set_icon_borderless(str(value.get("cat_id") or ""), value)
+        elif action == ContextMenuBuilder.ACTION_RESET_ICON_FRAME:
+            if isinstance(value, dict):
+                self.reset_icon_frame(
+                    str(value.get("cat_id") or ""), bool(value.get("apply_all"))
+                )
         elif action == ContextMenuBuilder.ACTION_SET_ICON_OPACITY:
             if isinstance(value, dict):
                 self.set_icon_opacity(str(value.get("cat_id") or ""), value)

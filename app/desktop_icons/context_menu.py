@@ -66,6 +66,8 @@ class ContextMenuBuilder:
     ACTION_SET_ICON_LABEL_OPACITY = "set_icon_label_opacity"
     ACTION_SET_ICON_BORDER_COLOR = "set_icon_border_color"
     ACTION_SET_ICON_BORDERLESS = "set_icon_borderless"
+    # 边框尺寸回到默认（宽高都回整组正方形），别的图标不动
+    ACTION_RESET_ICON_FRAME = "reset_icon_frame"
     ACTION_SET_ICON_OPACITY = "set_icon_opacity"
     # 第 7 批：重命名 / 删除这个图标（不是隐藏）/ 新增一个指向任意文件夹的图标
     ACTION_RENAME = "rename_category"

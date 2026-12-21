@@ -66,6 +66,8 @@ class DesktopIconOverlay(QObject):
     # 右键浮窗里「选择图片并编辑」/「恢复默认图标」→ 交给 controller（改分类配置并落盘）
     icon_image_edit_requested = Signal(str, str)
     icon_image_reset_requested = Signal(str)
+    # 风格浮窗里单击一张内置素材：直接换图标（不经过裁剪编辑器）
+    icon_preset_requested = Signal(str, str)
     # 第 7 批：重命名（连文件夹一起改名）/ 删除这个图标 / 新增指向任意文件夹的图标
     category_rename_requested = Signal(str, str)
     category_delete_requested = Signal(str)
@@ -1649,6 +1651,9 @@ class DesktopIconOverlay(QObject):
         elif action == ContextMenuBuilder.ACTION_SET_ICON_IMAGE:
             if isinstance(value, dict) and value.get("path"):
                 self.icon_image_edit_requested.emit(str(value.get("cat_id") or ""), str(value["path"]))
+        elif action == ContextMenuBuilder.ACTION_SET_ICON_PRESET:
+            if isinstance(value, dict) and value.get("path"):
+                self.icon_preset_requested.emit(str(value.get("cat_id") or ""), str(value["path"]))
         elif action == ContextMenuBuilder.ACTION_RESET_ICON_IMAGE:
             if isinstance(value, dict):
                 self.icon_image_reset_requested.emit(str(value.get("cat_id") or ""))

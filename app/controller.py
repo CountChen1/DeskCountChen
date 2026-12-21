@@ -434,6 +434,7 @@ class AppController(QObject):
                 overlay.icon_clicked.connect(self.on_icon_clicked)
                 overlay.icon_image_edit_requested.connect(self.edit_category_image)
                 overlay.icon_image_reset_requested.connect(self.reset_category_image)
+                overlay.icon_preset_requested.connect(self.apply_preset_category_image)
                 overlay.category_rename_requested.connect(self.rename_category_to)
                 overlay.category_delete_requested.connect(self.delete_category)
                 overlay.category_add_requested.connect(self.add_category_from_path)
@@ -829,6 +830,33 @@ class AppController(QObject):
         cat.image = str(dest)
         self.icon_cache.invalidate_dir(dest.parent)
         logger.info("分类图标已更新: %s -> %s", cat.label, dest)
+        self._after_categories_changed()
+
+    def apply_preset_category_image(self, cat_id: str, preset_path: str) -> None:
+        """「风格选择」里单击一张内置素材：直接把它写成这个分类的图标。
+
+        与 :meth:`edit_category_image` 的区别：**不进裁剪编辑器**（素材已经是
+        384×384 圆角方图，裁剪只会添乱），点一下即生效。素材随程序携带，写进
+        ``.icons\\<cat_id>.png`` 之后就和普通自定义图标一样了 —— 以后程序换目录
+        也不受影响。
+        """
+        cat = self.cfg.find(cat_id)
+        if cat is None:
+            return
+        source = Path(str(preset_path or ""))
+        if not source.is_file():
+            logger.warning("风格图标不存在，已忽略: %s", source)
+            return
+        try:
+            paths.ICONS_DIR.mkdir(parents=True, exist_ok=True)
+            dest = paths.ICONS_DIR / f"{cat.id}.png"
+            shutil.copyfile(source, dest)
+        except OSError as exc:
+            logger.warning("风格图标写入失败: %s (%s)", dest, exc)
+            return
+        cat.image = str(dest)
+        self.icon_cache.invalidate_dir(dest.parent)
+        logger.info("分类图标已换成内置素材: %s -> %s", cat.label, source.name)
         self._after_categories_changed()
 
     def reset_category_image(self, cat_id: str) -> None:

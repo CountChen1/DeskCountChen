@@ -164,6 +164,8 @@ class IconQuickSettings(QWidget):
         self.warn_handler: Callable[[str], None] | None = None
         self._syncing = False
         self._slider_labels: dict[QSlider, QLabel] = {}
+        # 风格选择浮窗（点「风格选择」才创建；面板关闭时一起关掉）
+        self._style_picker: Any = None
         # 左键长按面板任意位置拖动整个浮窗（见 _setup_dragging）
         self._dragging = False
         self._press_global: QPoint | None = None
@@ -243,7 +245,13 @@ class IconQuickSettings(QWidget):
             mode_row.addWidget(btn)
         body.addLayout(mode_row)
 
-        # -- 图标图片：三个按钮紧跟标题（用户要求往左排，不推到最右） -----------
+        # -- 图标图片：标题那四个字改成「风格选择」按钮，点开风格浮窗 --------------
+        style_btn = QPushButton("风格选择")
+        style_btn.setToolTip(
+            "打开风格浮窗：先挑一套风格，再单击一张图就直接换掉这个图标"
+        )
+        style_btn.setStyleSheet(_BTN_QSS)
+        style_btn.clicked.connect(self._open_style_picker)
         pick = QPushButton("选择图片")
         pick.setToolTip("选一张图片，裁剪 / 放大缩小 / 旋转后保存，即成为这个分类的图标")
         pick.setStyleSheet(_BTN_QSS)
@@ -256,9 +264,12 @@ class IconQuickSettings(QWidget):
         reset_icon.setToolTip("恢复图标大小、图标透明度的默认设置")
         reset_icon.setStyleSheet(_BTN_QSS)
         reset_icon.clicked.connect(self._reset_icon_defaults)
-        body.addLayout(
-            self._section_row("图标图片", [pick, reset_image, reset_icon])
-        )
+        image_row = QHBoxLayout()
+        image_row.setSpacing(6)
+        for widget in (style_btn, pick, reset_image, reset_icon):
+            image_row.addWidget(widget)
+        image_row.addStretch(1)
+        body.addLayout(image_row)
 
         # -- 图标大小 -----------------------------------------------------------
         content_now = slot_content(slot, int(getattr(config, "icon_px", DEFAULT_ICON_PX) or DEFAULT_ICON_PX))
@@ -623,6 +634,7 @@ class IconQuickSettings(QWidget):
         super().keyPressEvent(ev)
 
     def closeEvent(self, ev) -> None:  # noqa: N802
+        self._close_style_picker()  # 面板关了，风格浮窗不能还挂在桌面上
         self._exit_rename()   # 下次打开从"名字 + 重命名"的初始状态开始
         self.closed.emit()
         super().closeEvent(ev)
@@ -744,6 +756,48 @@ class IconQuickSettings(QWidget):
 
     def _reset_image(self) -> None:
         self._live(ContextMenuBuilder.ACTION_RESET_ICON_IMAGE, {"cat_id": self._cat_id})
+
+    # -- 内部：风格浮窗 --------------------------------------------------------
+
+    def _open_style_picker(self) -> None:
+        """「风格选择」：在旁边弹风格浮窗，单击一张图就换图标。"""
+        from app.desktop_icons import preset_icons
+        from app.desktop_icons.style_picker import IconStylePicker
+
+        if not preset_icons.available():
+            self._warn("这一版没带上内置图标素材，请先用「选择图片」。")
+            return
+        picker = self._style_picker
+        if picker is not None and picker.isVisible():
+            picker.close()
+            return
+        picker = IconStylePicker(self._cat_label(), None)
+        picker.picked.connect(self._apply_preset)
+        # 面板若在自己拖动/移动，风格浮窗跟着它走，别飘在原地
+        self._style_picker = picker
+        picker.popup_left_of(self.geometry())
+
+    def _label_text(self) -> str:
+        """当前分类名（浮窗靠它标出"本类"那张图）。"""
+        return self._name_label.text() if self._name_label is not None else ""
+
+    def _apply_preset(self, path: str) -> None:
+        """单击风格图：直接把这张图设为当前分类的图标（不进裁剪编辑器）。"""
+        self._live(
+            ContextMenuBuilder.ACTION_SET_ICON_PRESET,
+            {"cat_id": self._cat_id, "path": str(path)},
+        )
+        self._show_hint("已换成这张图。")
+
+    def _close_style_picker(self) -> None:
+        picker = self._style_picker
+        self._style_picker = None
+        if picker is not None:
+            try:
+                picker.close()
+                picker.deleteLater()
+            except Exception:  # noqa: BLE001 - 窗口已在销毁
+                pass
 
     # -- 内部：边距 / 文字 ------------------------------------------------------
 

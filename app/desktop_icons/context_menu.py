@@ -59,6 +59,8 @@ class ContextMenuBuilder:
     ACTION_SET_ICON_BACKGROUND = "set_icon_background"
     ACTION_SET_ICON_METRICS = "set_icon_metrics"
     ACTION_SET_ICON_IMAGE = "set_icon_image"
+    # 风格浮窗里单击一张内置素材：直接换图标，不经过裁剪编辑器
+    ACTION_SET_ICON_PRESET = "set_icon_preset"
     ACTION_RESET_ICON_IMAGE = "reset_icon_image"
     ACTION_SET_ICON_LABEL_COLOR = "set_icon_label_color"
     ACTION_SET_ICON_LABEL_OPACITY = "set_icon_label_opacity"

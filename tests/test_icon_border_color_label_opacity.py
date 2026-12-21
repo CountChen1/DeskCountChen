@@ -260,9 +260,22 @@ class QuickSettingsLayoutTests(unittest.TestCase):
         # 默认框 76x98 → 150% = 114x147；扣掉两侧边距与底部文字行
         self.assertEqual(payload["width"], 114 - 12)
         self.assertEqual(payload["height"], 147 - 12 - 22)
+        self.assertFalse(payload["apply_all"], "没勾全局时只改当前图标")
         panel._frame_slider.setValue(100)
         self.assertEqual(calls[-1][1]["width"], 0, "100% 直接回默认值")
         self.assertEqual(calls[-1][1]["height"], 0)
+
+    def test_frame_slider_follows_apply_all(self) -> None:
+        """「应用至全局」也要管边框大小拉条。"""
+        panel = self._panel()
+        calls: list[tuple[str, object]] = []
+        panel._dispatch = lambda action, value: calls.append((action, value))
+        panel._apply_all.setChecked(True)
+        calls.clear()
+        panel._frame_slider.setValue(140)
+        self.assertEqual(calls[-1][0], "set_icon_frame")
+        self.assertTrue(calls[-1][1]["apply_all"], "勾了全局，拉条要一起应用")
+        self.assertIn("边框大小", panel._apply_all.toolTip())
 
     def test_reset_border_button_dispatches_and_resets_ui(self) -> None:
         panel = self._panel()

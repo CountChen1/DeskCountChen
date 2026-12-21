@@ -158,6 +158,13 @@ class BorderSectionTests(_Base):
         for cat_id in ("cat_b", "cat_c", "cat_d"):
             self.assertEqual(after[cat_id], before[cat_id], "别的图标不许动")
 
+    def test_frame_apply_all_resizes_every_icon(self) -> None:
+        overlay = self._overlay(MODE_ROW)
+        overlay.set_icon_frame("cat_a", {"width": 104, "height": 64, "apply_all": True})
+        sizes = {cid: (p.w, p.h) for cid, p in overlay._placements.items()}
+        for cid, (width, height) in sizes.items():
+            self.assertEqual((width, height), (104 + 12, 64 + 12 + 22), f"{cid} 没跟上比例")
+
     def test_reset_border_clears_size_color_and_borderless(self) -> None:
         overlay = self._overlay(MODE_ROW)
         original = self._positions(overlay)

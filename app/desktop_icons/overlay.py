@@ -954,13 +954,31 @@ class DesktopIconOverlay(QObject):
         )
 
     def set_icon_frame(self, cat_id: str, payload) -> None:
-        """「边框大小」拉条：把按比例换算好的边框宽高落盘，其余图标钉在原地。"""
+        """「边框大小」拉条：把按比例换算好的边框宽高落盘。
+
+        不勾「应用至全局」时只改这一个图标，其余图标钉在原地；勾上时全部图标
+        统一成这个比例，清掉钉位偏移，整组按默认间距重排。
+        """
         if not isinstance(payload, dict):
             return
         width, height = payload.get("width"), payload.get("height")
         if width is None or height is None:
             return
-        if not cat_id or self.config.slot_for(cat_id) is None:
+        apply_all = bool(payload.get("apply_all"))
+        if not cat_id and not apply_all:
+            return
+        if apply_all:
+            for slot in self.config.slots:
+                target = str(getattr(slot, "cat_id", "") or "")
+                if not target:
+                    continue
+                self.config.set_icon_style(target, size_px=int(width), h_px=int(height))
+                slot.offset_x, slot.offset_y = 0, 0
+                slot.has_offset = False
+            self._schedule_save()
+            self.apply_layout()
+            return
+        if self.config.slot_for(cat_id) is None:
             return
         self._resize_preview.pop(cat_id, None)
         self._change_icon_geometry(

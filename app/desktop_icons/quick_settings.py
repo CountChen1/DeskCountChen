@@ -12,10 +12,11 @@ MenuDismissWatcher 负责），所以这里只提供"关闭"按钮作为补充�
 交互约定：
 - 布局切换 / 隐藏 / 恢复：一击生效并关闭浮窗（图标层会重建）；
 - 图标大小、文字大小、背景、透明度、图片：即时生效，浮窗保持打开，方便连续调整；
-  其中"图标大小 / 文字大小"只改内容、绝不改边框（边框只能鼠标拖边框缩放），
-  内容超出边框的部分绘制时裁剪隐藏；
-- 「应用至全局」勾选框管**图标大小、图标下方文字大小、图标背景、背景透明度、
-  文字颜色、无边框**六项：不勾 = 只改当前这个图标；勾上 = 一起应用到全部分类。
+  其中"图标大小 / 文字大小"只改内容、绝不改边框；边框另有"边框大小"拉条
+  （按比例缩放整个边框）与鼠标拖边框缩放两条路，内容超出边框的部分绘制时裁剪；
+- 「应用至全局」勾选框管**图标大小、图标下方文字大小、图标透明度、图标背景、
+  背景透明度、文字颜色、边框颜色、无边框、边框大小**：不勾 = 只改当前这个图标；
+  勾上 = 一起应用到全部分类。
 """
 
 from __future__ import annotations
@@ -432,7 +433,7 @@ class IconQuickSettings(QWidget):
         self._apply_all.setToolTip(
             "不勾：只改当前这个图标。\n"
             "勾上：图标大小、图标下方文字大小、图标透明度、文字透明度、图标背景、"
-            "背景透明度、文字颜色、边框颜色、无边框，全部应用到所有分类的图标。"
+            "背景透明度、文字颜色、边框颜色、无边框、边框大小，全部应用到所有分类的图标。"
         )
         self._apply_all.toggled.connect(self._on_apply_all_toggled)
         body.addWidget(self._apply_all)
@@ -911,7 +912,8 @@ class IconQuickSettings(QWidget):
         """勾上「应用至全局」：立刻把当前图标的效果推给全部分类，之后的调整也一起生效。
 
         覆盖范围（用户明确要求）：图标大小、图标下方文字大小、图标透明度、图标背景、
-        背景透明度、图标文字颜色、无边框。前两项只改内容，不会动任何边框尺寸。
+        背景透明度、图标文字颜色、边框颜色、无边框、**边框大小（缩放比例）**。
+        前两项只改内容，不会动任何边框尺寸；边框大小是唯一会改外框的一项。
         """
         if not checked:
             return
@@ -956,6 +958,16 @@ class IconQuickSettings(QWidget):
             {
                 "cat_id": self._cat_id,
                 "borderless": bool(self._config.icon_borderless(self._cat_id)),
+                "apply_all": True,
+            },
+        )
+        width, height = self._frame_metrics(int(self._frame_slider.value()))
+        self._live(
+            ContextMenuBuilder.ACTION_SET_ICON_FRAME,
+            {
+                "cat_id": self._cat_id,
+                "width": width,
+                "height": height,
                 "apply_all": True,
             },
         )
@@ -1057,20 +1069,29 @@ class IconQuickSettings(QWidget):
         pct = int(round(width / max(1, base_width) * 100))
         return max(FRAME_SCALE_MIN_PCT, min(FRAME_SCALE_MAX_PCT, pct))
 
-    def _on_frame_scale_changed(self, value: int) -> None:
-        """拉条改边框比例：换算成图标区宽高下发（100% 直接回到默认值）。"""
+    def _frame_metrics(self, value: int) -> tuple[int, int]:
+        """边框比例（%）→ 图标区宽高；100% 直接给 0/0（= 默认，随整组图标大小走）。"""
         base_width, base_height = self._default_frame()
         if int(value) == 100:
-            width = height = 0
-        else:
-            width = max(MIN_ICON_PX,
-                        int(round(base_width * int(value) / 100)) - 2 * ICON_PADDING_PX)
-            height = max(MIN_ICON_PX,
-                         int(round(base_height * int(value) / 100)) - 2 * ICON_PADDING_PX
-                         - label_height(DEFAULT_FONT_PX))
+            return 0, 0
+        width = max(MIN_ICON_PX,
+                    int(round(base_width * int(value) / 100)) - 2 * ICON_PADDING_PX)
+        height = max(MIN_ICON_PX,
+                     int(round(base_height * int(value) / 100)) - 2 * ICON_PADDING_PX
+                     - label_height(DEFAULT_FONT_PX))
+        return width, height
+
+    def _on_frame_scale_changed(self, value: int) -> None:
+        """拉条改边框比例：换算成图标区宽高下发（100% 直接回到默认值）。"""
+        width, height = self._frame_metrics(int(value))
         self._live(
             ContextMenuBuilder.ACTION_SET_ICON_FRAME,
-            {"cat_id": self._cat_id, "width": width, "height": height},
+            {
+                "cat_id": self._cat_id,
+                "width": width,
+                "height": height,
+                "apply_all": self._apply_all.isChecked(),
+            },
         )
 
     def _reset_border(self) -> None:

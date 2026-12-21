@@ -1,0 +1,129 @@
+"""拖边框缩放单个图标时，其他图标必须一动不动。
+
+用户原话："鼠标悬浮在图标边框并且点击拖拉改变图标边框尺寸时，会导致其他的
+图标移动位置，改正它。"
+
+横条 / 竖条布局里以前会为了"别压到邻居"把邻位顺着排列方向推开，看起来就是
+"我拉一个图标，别的图标全在动"。现在改为：只有被拉的那个图标变，其余图标
+钉死在屏幕原位（允许暂时压住邻里，用户自己会挑位置）。
+"""
+
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from app.desktop_icons.config import DesktopIconsConfig, IconSlot  # noqa: E402
+from app.desktop_icons.layout import MODE_COLUMN, MODE_ROW  # noqa: E402
+from app.desktop_icons.overlay import DesktopIconOverlay  # noqa: E402
+from tests.test_desktop_icons_overlay import (  # noqa: E402
+    Cat,
+    FakeCache,
+    StubController,
+)
+
+CATS = [Cat(f"cat_{letter}", letter.upper()) for letter in "abcd"]
+
+
+class _Base(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication(sys.argv)
+
+    def _overlay(self, mode: str) -> DesktopIconOverlay:
+        ctrl = StubController(CATS)
+        cfg = DesktopIconsConfig()
+        cfg.mode = mode
+        cfg.slots = [IconSlot(index=i, cat_id=c.id) for i, c in enumerate(CATS)]
+        overlay = DesktopIconOverlay(ctrl, cfg, FakeCache(), ctrl)
+        overlay._categories = CATS  # noqa: SLF001 正常由 start() 从 controller.cfg 注入
+        self.addCleanup(overlay.stop)
+        overlay._hud_bands_logical = lambda: []  # noqa: SLF001 测试里不躲挂件
+        overlay.apply_layout()
+        return overlay
+
+    @staticmethod
+    def _positions(overlay: DesktopIconOverlay) -> dict[str, tuple[int, int, int, int]]:
+        return {
+            cat_id: (p.x, p.y, p.w, p.h)
+            for cat_id, p in overlay._placements.items()  # noqa: SLF001
+        }
+
+    def _resize(self, overlay: DesktopIconOverlay, cat_id: str, dw: int, dh: int) -> None:
+        """按 IconWindow 释放鼠标时的调用序列模拟一次"拉边框"缩放。
+
+        ``IconWindow`` 发的是**图片区**尺寸（外框 = 图片区 + 两侧留白），
+        所以这里按 ``size_px`` 加增量，落到布局上就是外框宽高各加 ``dw`` / ``dh``。
+        """
+        placed = overlay._placements[cat_id]  # noqa: SLF001
+        overlay._resize_preview[cat_id] = (  # noqa: SLF001
+            placed.x, placed.y, placed.w + dw, placed.h + dh,
+        )
+        overlay._on_size_changed(  # noqa: SLF001
+            cat_id, placed.size_px + dw, placed.h_px + dh,
+        )
+
+
+class RowResizeKeepsNeighborsTests(_Base):
+    def test_wider_icon_does_not_push_neighbors(self) -> None:
+        overlay = self._overlay(MODE_ROW)
+        before = self._positions(overlay)
+        self._resize(overlay, "cat_a", 60, 0)
+        after = self._positions(overlay)
+        for cat_id in ("cat_b", "cat_c", "cat_d"):
+            self.assertEqual(after[cat_id], before[cat_id],
+                             f"{cat_id} 被拉宽的那一个挤走了：{before[cat_id]} → {after[cat_id]}")
+        self.assertEqual(after["cat_a"][0], before["cat_a"][0], "被拉的图标左上角不该动")
+        self.assertEqual(after["cat_a"][2], before["cat_a"][2] + 60)
+
+    def test_taller_icon_does_not_push_neighbors(self) -> None:
+        overlay = self._overlay(MODE_ROW)
+        before = self._positions(overlay)
+        self._resize(overlay, "cat_b", 0, 40)
+        after = self._positions(overlay)
+        for cat_id in ("cat_a", "cat_c", "cat_d"):
+            self.assertEqual(after[cat_id], before[cat_id], f"{cat_id} 被挤到了")
+        self.assertEqual(after["cat_b"][3], before["cat_b"][3] + 40)
+
+    def test_shrink_does_not_pull_neighbors(self) -> None:
+        overlay = self._overlay(MODE_ROW)
+        self._resize(overlay, "cat_a", 50, 0)  # 先拉宽，再缩回去
+        before = self._positions(overlay)
+        self._resize(overlay, "cat_a", -50, 0)
+        after = self._positions(overlay)
+        for cat_id in ("cat_b", "cat_c", "cat_d"):
+            self.assertEqual(after[cat_id], before[cat_id], f"缩小把 {cat_id} 拉动了")
+        self.assertEqual(after["cat_a"][2], before["cat_a"][2] - 50)
+
+    def test_positions_survive_save_and_reload(self) -> None:
+        """钉住的位置必须写进 offset，重排/重启后不跑。"""
+        overlay = self._overlay(MODE_ROW)
+        before = self._positions(overlay)
+        self._resize(overlay, "cat_c", 48, 0)
+        pinned = self._positions(overlay)
+        overlay.apply_layout()  # 再全量排一次（等同重启后的那次重排）
+        self.assertEqual(self._positions(overlay), pinned, "重排后位置又变了")
+        self.assertEqual(
+            {k: v for k, v in pinned.items() if k != "cat_c"},
+            {k: v for k, v in before.items() if k != "cat_c"},
+        )
+
+
+class ColumnResizeKeepsNeighborsTests(_Base):
+    def test_taller_icon_does_not_push_neighbors(self) -> None:
+        overlay = self._overlay(MODE_COLUMN)
+        before = self._positions(overlay)
+        self._resize(overlay, "cat_b", 0, 56)
+        after = self._positions(overlay)
+        for cat_id in ("cat_a", "cat_c", "cat_d"):
+            self.assertEqual(after[cat_id], before[cat_id], f"{cat_id} 被挤走了")
+        self.assertEqual(after["cat_b"][3], before["cat_b"][3] + 56)
+
+
+if __name__ == "__main__":
+    unittest.main()

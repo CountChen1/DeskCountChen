@@ -251,43 +251,39 @@ class OverlayPerIconTests(unittest.TestCase):
         slot = cfg.slot_for("cat_a")
         self.assertEqual((slot.size_px, slot.h_px), (72, 72), "宽高分别落盘")
 
-    def test_growth_past_the_gap_only_pushes_neighbors_in_its_way(self) -> None:
+    def test_growth_past_the_gap_pushes_nobody(self) -> None:
+        """拉宽到吃掉间距甚至压住邻居：邻居也不能动（用户实测要求）。
+
+        2026-12-21 用户反馈"拖边框改尺寸时别的图标跟着跑"，所以这里不再有
+        "邻位让开"：只有手上这个图标变，其余图标的左上角全部钉死，允许暂时压住。
+        """
         overlay, _cfg = self._overlay()
         before = self._positions(overlay)
-        a, b = overlay._placements["cat_a"], overlay._placements["cat_b"]
-        # 宽度多 30 > 间距 12：右侧的 b 只让开压到的 18，c 再让开被 b 压到的 6；
-        # 被改的图标左上角不动
+        a = overlay._placements["cat_a"]
         self._resize(overlay, "cat_a", (a.x, a.y, a.w + 30, a.h))
         after = self._positions(overlay)
-        self.assertEqual(after["cat_a"], before["cat_a"])
-        self.assertEqual(after["cat_b"][0], a.x + a.w + 30, "刚好不再重叠")
-        self.assertEqual(after["cat_b"][0] - before["cat_b"][0], 18)
-        self.assertEqual(after["cat_c"][0], after["cat_b"][0] + b.w)
-        self.assertEqual(after["cat_c"][0] - before["cat_c"][0], 6)
-        for cid in ("cat_b", "cat_c"):
-            self.assertEqual(after[cid][1], before[cid][1], "只沿排列方向让开")
+        self.assertEqual(after, before, "任何图标的左上角都不许动")
+        self.assertEqual(overlay._placements["cat_a"].w, a.w + 30, "只有被拉的图标变宽")
 
-        # 中间的图标再往右长 20：左边的 a 不动；c 已经贴着 b（间距上一步用完了），让开 20
-        b, c = overlay._placements["cat_b"], overlay._placements["cat_c"]
-        pinned_a = self._positions(overlay)["cat_a"]
+        # 中间的图标再往右长 20：左右邻居同样一动不动
+        b = overlay._placements["cat_b"]
+        pinned = self._positions(overlay)
         self._resize(overlay, "cat_b", (b.x, b.y, b.w + 20, b.h))
         after = self._positions(overlay)
-        self.assertEqual(after["cat_a"], pinned_a)
-        self.assertEqual(after["cat_c"][0], b.x + b.w + 20)
-        self.assertEqual(after["cat_c"][0] - c.x, 20)
+        self.assertEqual(after, pinned)
+        self.assertEqual(overlay._placements["cat_b"].w, b.w + 20)
 
     def test_resize_left_edge_keeps_right_edge_and_others(self) -> None:
         overlay, _cfg = self._overlay()
         before = self._positions(overlay)
         b = overlay._placements["cat_b"]
-        # 中间图标拖左边框向左：右边不动，左边的 a 被压到 → 向左让开压到的 18，c 不动
+        # 中间图标拖左边框向左：左边跟着走、右边框不动，左右邻居都不让位
         self._resize(overlay, "cat_b", (b.x - 30, b.y, b.w + 30, b.h))
         after = self._positions(overlay)
         self.assertEqual(after["cat_b"], (b.x - 30, b.y), "拖左边框：左边跟着走、右边不动")
         self.assertEqual(after["cat_b"][0] + b.w + 30, b.x + b.w, "右边框原地不动")
-        self.assertEqual(after["cat_a"][0] + overlay._placements["cat_a"].w, after["cat_b"][0])
-        self.assertEqual(after["cat_a"][0] - before["cat_a"][0], -18)
-        self.assertEqual(after["cat_c"], before["cat_c"])
+        self.assertEqual(after["cat_a"], before["cat_a"], "左边的邻居不许被推开")
+        self.assertEqual(after["cat_c"], before["cat_c"], "右边的邻居不许被推开")
 
     def test_shrinking_moves_nothing(self) -> None:
         overlay, _cfg = self._overlay()

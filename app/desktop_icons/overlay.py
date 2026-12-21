@@ -977,8 +977,9 @@ class DesktopIconOverlay(QObject):
         """整组布局里改了一个图标后，图标都留在屏幕上原来的位置。
 
         被改的图标按缩放预览的新位置落位（没有预览——例如只改了字号——左上角
-        原地不动），其余图标固定在当前屏幕位置；只有变大的图标真的压到邻位时，
-        邻位才顺着排列方向让开（见 :meth:`_separate_neighbors`）。
+        原地不动），其余图标固定在当前屏幕位置。**不动邻居**：拉大一个图标
+        不去挤旁边那些（用户实测反馈"拖动边框，别的图标跟着跑"），变大后
+        压到哪算哪，用户自己会挪；这样每次拖边框都只影响手上这一个图标。
         """
         try:
             base = LayoutEngine.compute_base(
@@ -994,7 +995,6 @@ class DesktopIconOverlay(QObject):
             elif placed.cat_id in before:
                 old = before[placed.cat_id]
                 targets[placed.cat_id] = (old.x, old.y)
-        self._separate_neighbors(base, changed_cat, targets)
         for placed in base:
             target = targets.get(placed.cat_id)
             slot = self.config.slot_for(placed.cat_id) if target is not None else None
@@ -1003,39 +1003,6 @@ class DesktopIconOverlay(QObject):
             dx, dy = target[0] - placed.x, target[1] - placed.y
             slot.offset_x, slot.offset_y = dx, dy
             slot.has_offset = bool(dx or dy)
-
-    def _separate_neighbors(self, ordered: list[PlacedIcon], changed_cat: str,
-                            targets: dict[str, tuple[int, int]]) -> None:
-        """排列方向上被压到的图标顺次让开，移动量 = 刚好不再重叠。"""
-        items = [p for p in ordered if p.cat_id in targets]
-        index = next((i for i, p in enumerate(items) if p.cat_id == changed_cat), None)
-        if index is None or len(items) < 2:
-            return
-        horizontal = self.config.mode == MODE_ROW
-
-        def _pos(cat_id: str) -> int:
-            return targets[cat_id][0 if horizontal else 1]
-
-        def _extent(placed: PlacedIcon) -> int:
-            """排列方向上的新尺寸（来自刚算出的基准落位）。"""
-            return placed.w if horizontal else placed.h
-
-        def _move(cat_id: str, value: int) -> None:
-            x, y = targets[cat_id]
-            targets[cat_id] = (value, y) if horizontal else (x, value)
-
-        # 被改图标右侧（下方）的邻居：只在被压到时向右（下）让
-        for k in range(index + 1, len(items)):
-            prev, cur = items[k - 1], items[k]
-            limit = _pos(prev.cat_id) + _extent(prev)
-            if _pos(cur.cat_id) < limit:
-                _move(cur.cat_id, limit)
-        # 左侧（上方）的邻居：同理向左（上）让
-        for k in range(index - 1, -1, -1):
-            cur, nxt = items[k], items[k + 1]
-            limit = _pos(nxt.cat_id) - _extent(cur)
-            if _pos(cur.cat_id) > limit:
-                _move(cur.cat_id, limit)
 
     def _on_rotate_finished(self, cat_id: str, angle: float) -> None:
         """单图标旋转落盘。"""

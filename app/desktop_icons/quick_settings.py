@@ -31,7 +31,6 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QFrame,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -57,10 +56,16 @@ from app.desktop_icons.context_menu import ContextMenuBuilder
 from app.desktop_icons.layout import (
     DEFAULT_FONT_PX,
     DEFAULT_ICON_PX,
+    ICON_PADDING_PX,
     MAX_ICON_PX,
     MIN_ICON_PX,
     RING_SLOT_CAPACITY,
+    frame_size,
+    label_height,
     slot_content,
+    slot_font,
+    slot_h,
+    slot_pad,
     slot_px,
 )
 
@@ -72,6 +77,9 @@ POPUP_GAP_PX = 12
 # 左键长按多久才开始拖面板（毫秒）。低于这个时长的点击照常交给按钮/输入框，
 # 滑块这种"按下就跳值"的控件仍然拖自己的拇指。
 DRAG_LONG_PRESS_MS = 350
+# 「边框大小」拉条：相对默认边框的百分比范围（100% = 默认）
+FRAME_SCALE_MIN_PCT = 50
+FRAME_SCALE_MAX_PCT = 300
 
 _BTN_QSS = """
 QPushButton {
@@ -375,45 +383,48 @@ class IconQuickSettings(QWidget):
         )
         self._font_slider.setToolTip("只改文字字号，边框高度不变；超出文字行的部分自动裁掉。")
 
-        # -- 边框 ---------------------------------------------------------------
-        # 无边框模式这一行右边放"边框颜色"按钮（用户指定位置），
-        # 它的下一行同一列再放"恢复边框尺寸"（用户指定位置）。
-        border_grid = QGridLayout()
-        border_grid.setContentsMargins(0, 0, 0, 0)
-        border_grid.setHorizontalSpacing(6)
-        border_grid.setVerticalSpacing(6)
-        self._border_grid = border_grid
-        self._borderless = QCheckBox("无边框模式（隐藏图标边框）")
-        self._borderless.setToolTip("打开后只隐藏边框描边，背景与文字照常显示")
-        self._borderless.setChecked(bool(config.icon_borderless(self._cat_id)))
-        self._borderless.toggled.connect(self._on_borderless_toggled)
-        border_grid.addWidget(self._borderless, 0, 0)
-
+        # -- 边框设置（整节放在「文字大小」拉条下面，用户指定） ------------------
         self._border_color_btn = QPushButton("边框颜色…")
         self._border_color_btn.setToolTip("打开取色器设置图标边框描边颜色")
         self._border_color_btn.setStyleSheet(_BTN_QSS)
         self._border_color_btn.clicked.connect(self._choose_border_color)
-        border_grid.addWidget(self._border_color_btn, 0, 1)
 
-        self._border_auto_btn = QPushButton("默认")
-        self._border_auto_btn.setToolTip("边框颜色恢复自动（玻璃白 / 跟随背景色）")
-        self._border_auto_btn.setStyleSheet(_BTN_QSS)
-        self._border_auto_btn.clicked.connect(lambda _checked=False: self._set_border_color(None))
-        border_grid.addWidget(self._border_auto_btn, 0, 2)
-
-        # 恢复边框尺寸：把宽高都退回整组默认（正方形），位置钉住不带动别的图标
-        self._reset_frame_btn = QPushButton("恢复边框尺寸")
-        self._reset_frame_btn.setToolTip(
-            "图标边框的宽度和高度恢复成默认尺寸（回到和整组一致的正方形），"
-            "其他图标的位置不受影响"
+        self._reset_border_btn = QPushButton("恢复默认边框")
+        self._reset_border_btn.setToolTip(
+            "边框的全部参数恢复默认：边框尺寸、边框颜色、无边框模式都回到初始状态"
         )
-        self._reset_frame_btn.setStyleSheet(_BTN_QSS)
-        self._reset_frame_btn.clicked.connect(self._reset_border_frame)
-        border_grid.addWidget(self._reset_frame_btn, 1, 1)
+        self._reset_border_btn.setStyleSheet(_BTN_QSS)
+        self._reset_border_btn.clicked.connect(self._reset_border)
 
-        # 勾选框占掉剩余宽度 → 按钮组仍旧靠右，和原来那一行的视觉位置一致
-        border_grid.setColumnStretch(0, 1)
-        body.addLayout(border_grid)
+        # 无边框模式：原来是勾选框，用户要求改成按钮（按下 = 已隐藏边框描边）
+        self._borderless = QPushButton("无边框模式")
+        self._borderless.setCheckable(True)
+        self._borderless.setChecked(bool(config.icon_borderless(self._cat_id)))
+        self._borderless.setToolTip("按下后只隐藏边框描边，背景与文字照常显示")
+        self._borderless.setStyleSheet(_BTN_QSS)
+        self._borderless.toggled.connect(self._on_borderless_toggled)
+
+        body.addLayout(
+            self._section_row(
+                "边框设置",
+                [self._border_color_btn, self._reset_border_btn, self._borderless],
+            )
+        )
+        self._sync_border_color_ui()
+
+        # 边框大小：等比缩放整个边框（100% = 默认），图标与文字不跟着变
+        self._frame_slider = self._slider_row(
+            "边框大小",
+            FRAME_SCALE_MIN_PCT,
+            FRAME_SCALE_MAX_PCT,
+            self._frame_scale(),
+            self._on_frame_scale_changed,
+            suffix="%",
+        )
+        self._frame_slider.setToolTip(
+            "按比例缩放图标边框（100% 就是默认大小）。\n"
+            "只改边框，图标与文字尺寸不变；也可以直接把鼠标移到图标边框上拖动。"
+        )
 
         # 勾选框文字只留短标题：原来那一长串选项在 400px 宽里画不全，
         # 详细范围放在下面的说明行（自动换行）与 tooltip 里。
@@ -713,7 +724,7 @@ class IconQuickSettings(QWidget):
             self.pause_dismiss(paused)
 
     def _slider_row(self, title: str, low: int, high: int, value: int,
-                    handler: Callable[[int], None]) -> QSlider:
+                    handler: Callable[[int], None], suffix: str = "") -> QSlider:
         """一行「名称 ——拉条—— 数值」；拖动过程中每变一格就生效一次。"""
         row = QHBoxLayout()
         row.setSpacing(8)
@@ -724,7 +735,7 @@ class IconQuickSettings(QWidget):
         slider.setValue(value)
         slider.setSingleStep(1)
         slider.setPageStep(5)
-        value_label = QLabel(f"{slider.value()}")
+        value_label = QLabel(f"{slider.value()}{suffix}")
         value_label.setObjectName("value")
         value_label.setMinimumWidth(34)
         value_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -732,7 +743,7 @@ class IconQuickSettings(QWidget):
         def _changed(new_value: int) -> None:
             if self._syncing:
                 return
-            value_label.setText(str(new_value))
+            value_label.setText(f"{new_value}{suffix}")
             handler(new_value)
 
         slider.valueChanged.connect(_changed)
@@ -1030,14 +1041,52 @@ class IconQuickSettings(QWidget):
         opacity = int(getattr(config, "background_opacity", DEFAULT_BACKGROUND_OPACITY) or DEFAULT_BACKGROUND_OPACITY)
         self._set_background({"style": style, "color": color, "opacity": opacity})
 
-    def _reset_border_frame(self) -> None:
-        """「恢复边框尺寸」：宽高都退回整组默认的正方形，其他图标位置不动。"""
+    def _default_frame(self) -> tuple[int, int]:
+        """默认外框（宽, 高）：整组图标大小 + 默认边距与文字行。"""
+        base = int(getattr(self._config, "icon_px", DEFAULT_ICON_PX) or DEFAULT_ICON_PX)
+        return frame_size(base, base, ICON_PADDING_PX, DEFAULT_FONT_PX)
+
+    def _frame_scale(self) -> int:
+        """当前边框相当于默认的百分比（100 = 默认大小）。"""
+        slot = self._config.slot_for(self._cat_id)
+        base = int(getattr(self._config, "icon_px", DEFAULT_ICON_PX) or DEFAULT_ICON_PX)
+        width, _height = frame_size(
+            slot_px(slot, base), slot_h(slot, base), slot_pad(slot), slot_font(slot)
+        )
+        base_width, _base_height = self._default_frame()
+        pct = int(round(width / max(1, base_width) * 100))
+        return max(FRAME_SCALE_MIN_PCT, min(FRAME_SCALE_MAX_PCT, pct))
+
+    def _on_frame_scale_changed(self, value: int) -> None:
+        """拉条改边框比例：换算成图标区宽高下发（100% 直接回到默认值）。"""
+        base_width, base_height = self._default_frame()
+        if int(value) == 100:
+            width = height = 0
+        else:
+            width = max(MIN_ICON_PX,
+                        int(round(base_width * int(value) / 100)) - 2 * ICON_PADDING_PX)
+            height = max(MIN_ICON_PX,
+                         int(round(base_height * int(value) / 100)) - 2 * ICON_PADDING_PX
+                         - label_height(DEFAULT_FONT_PX))
         self._live(
-            ContextMenuBuilder.ACTION_RESET_ICON_FRAME,
+            ContextMenuBuilder.ACTION_SET_ICON_FRAME,
+            {"cat_id": self._cat_id, "width": width, "height": height},
+        )
+
+    def _reset_border(self) -> None:
+        """「恢复默认边框」：尺寸、颜色、无边框模式一起回默认。"""
+        self._live(
+            ContextMenuBuilder.ACTION_RESET_ICON_BORDER,
             {"cat_id": self._cat_id, "apply_all": self._apply_all.isChecked()},
         )
-        self._show_hint("边框尺寸已恢复默认。" if not self._apply_all.isChecked()
-                        else "全部图标的边框尺寸已恢复默认。")
+        self._sync_border_color_ui()
+        self._syncing = True
+        try:
+            self._borderless.setChecked(False)
+        finally:
+            self._syncing = False
+        self._set_slider(self._frame_slider, 100, "100%")
+        self._show_hint("边框已恢复默认。")
 
     def _choose_label_color(self) -> None:
         """图标下方文字颜色：直接进取色器。"""

@@ -953,6 +953,31 @@ class DesktopIconOverlay(QObject):
             lambda: self.config.set_icon_style(cat_id, size_px=int(width), h_px=int(height)),
         )
 
+    def set_icon_frame(self, cat_id: str, payload) -> None:
+        """「边框大小」拉条：把按比例换算好的边框宽高落盘，其余图标钉在原地。"""
+        if not isinstance(payload, dict):
+            return
+        width, height = payload.get("width"), payload.get("height")
+        if width is None or height is None:
+            return
+        if not cat_id or self.config.slot_for(cat_id) is None:
+            return
+        self._resize_preview.pop(cat_id, None)
+        self._change_icon_geometry(
+            cat_id,
+            lambda: self.config.set_icon_style(cat_id, size_px=int(width), h_px=int(height)),
+        )
+
+    def reset_icon_border(self, cat_id: str, apply_all: bool = False) -> None:
+        """「恢复默认边框」：边框尺寸 + 描边颜色 + 无边框模式，一起回默认。"""
+        if self._stopped:
+            return
+        if not apply_all and (not cat_id or self.config.slot_for(cat_id) is None):
+            return
+        self.set_icon_border_color(cat_id, {"color": None, "apply_all": apply_all})
+        self.set_icon_borderless(cat_id, {"borderless": False, "apply_all": apply_all})
+        self.reset_icon_frame(cat_id, apply_all)
+
     def reset_icon_frame(self, cat_id: str, apply_all: bool = False) -> None:
         """把图标边框尺寸恢复默认：宽高都回退，回到和整组一致的正方形。
 
@@ -1647,6 +1672,14 @@ class DesktopIconOverlay(QObject):
         elif action == ContextMenuBuilder.ACTION_SET_ICON_BORDERLESS:
             if isinstance(value, dict):
                 self.set_icon_borderless(str(value.get("cat_id") or ""), value)
+        elif action == ContextMenuBuilder.ACTION_SET_ICON_FRAME:
+            if isinstance(value, dict):
+                self.set_icon_frame(str(value.get("cat_id") or ""), value)
+        elif action == ContextMenuBuilder.ACTION_RESET_ICON_BORDER:
+            if isinstance(value, dict):
+                self.reset_icon_border(
+                    str(value.get("cat_id") or ""), bool(value.get("apply_all"))
+                )
         elif action == ContextMenuBuilder.ACTION_RESET_ICON_FRAME:
             if isinstance(value, dict):
                 self.reset_icon_frame(

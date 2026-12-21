@@ -66,6 +66,10 @@ class ContextMenuBuilder:
     ACTION_SET_ICON_LABEL_OPACITY = "set_icon_label_opacity"
     ACTION_SET_ICON_BORDER_COLOR = "set_icon_border_color"
     ACTION_SET_ICON_BORDERLESS = "set_icon_borderless"
+    # 「边框大小」拉条：按比例换算好的边框宽高（0/0 = 默认）
+    ACTION_SET_ICON_FRAME = "set_icon_frame"
+    # 「恢复默认边框」：尺寸 + 颜色 + 无边框模式一起回默认
+    ACTION_RESET_ICON_BORDER = "reset_icon_border"
     # 边框尺寸回到默认（宽高都回整组正方形），别的图标不动
     ACTION_RESET_ICON_FRAME = "reset_icon_frame"
     ACTION_SET_ICON_OPACITY = "set_icon_opacity"

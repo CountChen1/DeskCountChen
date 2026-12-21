@@ -146,6 +146,45 @@ class ResetFrameTests(_Base):
         self.assertEqual(self._positions(overlay), before)
 
 
+class BorderSectionTests(_Base):
+    """「边框大小」拉条与「恢复默认边框」：改的只是边框。"""
+
+    def test_frame_slider_payload_scales_only_that_icon(self) -> None:
+        overlay = self._overlay(MODE_ROW)
+        before = self._positions(overlay)
+        overlay.set_icon_frame("cat_a", {"width": 104, "height": 64})
+        after = self._positions(overlay)
+        self.assertEqual(after["cat_a"][2], 104 + 12, "外框 = 图标区 + 两侧边距")
+        for cat_id in ("cat_b", "cat_c", "cat_d"):
+            self.assertEqual(after[cat_id], before[cat_id], "别的图标不许动")
+
+    def test_reset_border_clears_size_color_and_borderless(self) -> None:
+        overlay = self._overlay(MODE_ROW)
+        original = self._positions(overlay)
+        self._resize(overlay, "cat_a", 40, 20)
+        overlay.set_icon_border_color("cat_a", {"color": "#FF0000"})
+        overlay.set_icon_borderless("cat_a", {"borderless": True})
+        self.assertEqual(overlay.config.icon_border_color("cat_a"), "#FF0000")
+
+        overlay.reset_icon_border("cat_a")
+        cfg = overlay.config
+        self.assertEqual(self._positions(overlay), original, "尺寸与位置都回默认")
+        self.assertIsNone(cfg.icon_border_color("cat_a"), "边框颜色回自动")
+        self.assertFalse(cfg.icon_borderless("cat_a"), "无边框模式关掉")
+        self.assertFalse(overlay.windows["cat_a"]._borderless)
+
+    def test_reset_border_all_clears_every_icon(self) -> None:
+        overlay = self._overlay(MODE_ROW)
+        original = self._positions(overlay)
+        self._resize(overlay, "cat_b", 30, 10)
+        overlay.set_icon_borderless("cat_c", {"borderless": True})
+        overlay.reset_icon_border("", apply_all=True)
+        self.assertEqual(self._positions(overlay), original)
+        for cat in CATS:
+            self.assertFalse(overlay.config.icon_borderless(cat.id))
+            self.assertIsNone(overlay.config.icon_border_color(cat.id))
+
+
 class ColumnResizeKeepsNeighborsTests(_Base):
     def test_taller_icon_does_not_push_neighbors(self) -> None:
         overlay = self._overlay(MODE_COLUMN)

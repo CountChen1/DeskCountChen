@@ -220,50 +220,62 @@ class QuickSettingsLayoutTests(unittest.TestCase):
                 rows.append([])
         return [[w for w in row if w is not None] for row in rows]
 
-    def test_border_color_button_sits_on_borderless_row(self) -> None:
+    def test_border_section_row_order(self) -> None:
+        """「边框设置」一行：标题 → 边框颜色 → 恢复默认边框 → 无边框模式。"""
         panel = self._panel()
         rows = self._rows(panel)
-        target = next(
-            (row for row in rows if panel._borderless in row), None
-        )
-        self.assertIsNotNone(target, "没找到无边框模式那一行")
-        self.assertIn(
-            panel._border_color_btn, target,
-            "边框颜色按钮必须和无边框模式在同一行",
-        )
-        self.assertGreater(
-            target.index(panel._border_color_btn),
-            target.index(panel._borderless),
-            "边框颜色按钮必须在无边框模式的右边",
-        )
+        target = next((row for row in rows if panel._border_color_btn in row), None)
+        self.assertIsNotNone(target, "没找到边框颜色按钮那一行")
+        for widget in (panel._reset_border_btn, panel._borderless):
+            self.assertIn(widget, target, "三个按钮要在同一行")
+        self.assertLess(target.index(panel._border_color_btn), target.index(panel._reset_border_btn),
+                        "恢复默认边框在边框颜色右边")
+        self.assertLess(target.index(panel._reset_border_btn), target.index(panel._borderless),
+                        "无边框模式在恢复默认边框右边")
+        # 标题字样「边框设置」，和无边框模式都改成按钮了
+        labels = [w.text() for w in target if hasattr(w, "text")]
+        self.assertIn("边框设置", labels)
+        self.assertEqual(panel._borderless.text(), "无边框模式")
+        # 旧的「默认」与「恢复边框尺寸」都不在了
+        self.assertNotIn("默认", labels)
+        self.assertNotIn("恢复边框尺寸", labels)
 
-    def test_border_reset_button_sits_below_border_color(self) -> None:
-        """「恢复边框尺寸」压在「边框颜色」正下方（同一列、下一行）。"""
+    def test_border_section_sits_under_font_slider_with_frame_slider_below(self) -> None:
         panel = self._panel()
-        grid = panel._border_grid
-        positions: dict[object, tuple[int, int]] = {}
-        for index in range(grid.count()):
-            item = grid.itemAt(index)
-            widget = item.widget()
-            if widget is not None:
-                row, col, _rs, _cs = grid.getItemPosition(index)
-                positions[widget] = (row, col)
-        color_row, color_col = positions[panel._border_color_btn]
-        reset_row, reset_col = positions[panel._reset_frame_btn]
-        self.assertEqual(reset_col, color_col, "要和边框颜色同一列（正下方）")
-        self.assertEqual(reset_row, color_row + 1, "要正好在下一行")
-        self.assertEqual(panel._reset_frame_btn.text(), "恢复边框尺寸")
-        self.assertEqual(positions[panel._borderless][0], color_row, "无边框模式仍在同一行")
+        rows = self._rows(panel)
+        border_index = next(i for i, row in enumerate(rows) if panel._borderless in row)
+        font_index = next(i for i, row in enumerate(rows) if panel._font_slider in row)
+        frame_index = next(i for i, row in enumerate(rows) if panel._frame_slider in row)
+        self.assertGreater(border_index, font_index, "边框设置要在文字大小拉条下面")
+        self.assertEqual(frame_index, border_index + 1, "边框大小拉条紧跟在边框设置下面")
+        self.assertEqual(panel._frame_slider.value(), 100, "默认比例 100%")
 
-    def test_border_reset_dispatches_frame_action(self) -> None:
+    def test_frame_slider_dispatches_frame_size(self) -> None:
+        panel = self._panel()
+        calls: list[tuple[str, object]] = []
+        panel._dispatch = lambda action, value: calls.append((action, value))
+        panel._frame_slider.setValue(150)
+        action, payload = calls[-1]
+        self.assertEqual(action, "set_icon_frame")
+        # 默认框 76x98 → 150% = 114x147；扣掉两侧边距与底部文字行
+        self.assertEqual(payload["width"], 114 - 12)
+        self.assertEqual(payload["height"], 147 - 12 - 22)
+        panel._frame_slider.setValue(100)
+        self.assertEqual(calls[-1][1]["width"], 0, "100% 直接回默认值")
+        self.assertEqual(calls[-1][1]["height"], 0)
+
+    def test_reset_border_button_dispatches_and_resets_ui(self) -> None:
         panel = self._panel()
         calls: list[tuple[str, object]] = []
         panel._dispatch = lambda action, value: calls.append((action, value))
         panel._apply_all.setChecked(False)
-        panel._reset_frame_btn.click()
-        self.assertEqual(calls[0][0], "reset_icon_frame")
-        self.assertEqual(calls[0][1]["cat_id"], RING_CATS[0].id)
-        self.assertFalse(calls[0][1]["apply_all"])
+        panel._borderless.setChecked(True)
+        panel._reset_border_btn.click()
+        self.assertEqual(calls[-1][0], "reset_icon_border")
+        self.assertEqual(calls[-1][1]["cat_id"], RING_CATS[0].id)
+        self.assertFalse(calls[-1][1]["apply_all"])
+        self.assertFalse(panel._borderless.isChecked(), "无边框模式要跟着复位")
+        self.assertEqual(panel._frame_slider.value(), 100, "拉条回到 100%")
 
     def test_label_opacity_slider_exists_below_label_color(self) -> None:
         panel = self._panel()

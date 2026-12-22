@@ -1377,6 +1377,8 @@ class DesktopIconOverlay(QObject):
 
         位置决定外框哪条边多出一条文字行 / 文字列，所以这里要按"改了一个图标
         的外框尺寸"来处理：只改这一个时其余图标钉在原地，``apply_all`` 才整组重排。
+        **换方向时图片本身必须原地不动**：外框变大 / 变小后按图标中心回补，否则
+        上下切成左右，图片会跟着外框往一侧挪半个文字带。
         """
         if not isinstance(payload, dict):
             return
@@ -1384,6 +1386,7 @@ class DesktopIconOverlay(QObject):
         apply_all = bool(payload.get("apply_all"))
         if not cat_id and not apply_all:
             return
+        centers = self._placement_centers()
         if apply_all:
             for slot in self.config.slots:
                 target = str(getattr(slot, "cat_id", "") or "")
@@ -1394,6 +1397,7 @@ class DesktopIconOverlay(QObject):
                 slot.has_offset = False
             self._schedule_save()
             self.apply_layout()
+            self._restore_icon_centers(centers)
             return
         if self.config.slot_for(cat_id) is None:
             return
@@ -1401,6 +1405,52 @@ class DesktopIconOverlay(QObject):
         self._change_icon_geometry(
             cat_id, lambda: self.config.set_icon_label_side(cat_id, side)
         )
+        self._restore_icon_centers(centers)
+
+    def _placement_centers(self) -> dict[str, tuple[float, float]]:
+        """当前每个图标的外框中心（图片就居中在外框里，等于图片中心）。"""
+        return {
+            str(cid): (placed.x + placed.w / 2.0, placed.y + placed.h / 2.0)
+            for cid, placed in self._placements.items()
+        }
+
+    def _restore_icon_centers(self, centers: dict[str, tuple[float, float]]) -> None:
+        """外框尺寸变过之后，把每个图标按旧的中心点回补，图片原地不动。
+
+        改文字显示方向会让外框一边多出 / 少掉一条文字带，图片在框里居中，框的
+        左上角不动时图片就会整体偏半个文字带。这里按中心差额回写坐标（自由布局
+        写 x/y，条状布局写单图标偏移），邻居的位置不受影响。
+        """
+        deltas: dict[str, tuple[int, int]] = {}
+        for cid, (cx, cy) in centers.items():
+            placed = self._placements.get(cid)
+            if placed is None:
+                continue
+            dx = int(round(cx - (placed.x + placed.w / 2.0)))
+            dy = int(round(cy - (placed.y + placed.h / 2.0)))
+            if dx or dy:
+                deltas[cid] = (dx, dy)
+        if not deltas:
+            return
+        free = self.config.mode == MODE_FREE
+        for cid, (dx, dy) in deltas.items():
+            slot = self.config.slot_for(cid)
+            placed = self._placements.get(cid)
+            if slot is None or placed is None:
+                continue
+            if free:
+                # 自由布局：x/y 就是外框左上角，直接写成"目标位置"。
+                # 不能只加增量——原来靠网格补位的图标 has_pos 还是 False，
+                # 一旦改成 True 就会丢掉网格那点底偏移（图会整体蹦一下）。
+                slot.x = int(placed.x) + dx
+                slot.y = int(placed.y) + dy
+                slot.has_pos = True
+            else:
+                slot.offset_x = int(getattr(slot, "offset_x", 0) or 0) + dx
+                slot.offset_y = int(getattr(slot, "offset_y", 0) or 0) + dy
+                slot.has_offset = bool(slot.offset_x or slot.offset_y)
+        self._schedule_save()
+        self.apply_layout()
 
     def set_icon_borderless(self, cat_id: str, payload) -> None:
         """无边框模式开关（只隐藏边框描边，背景照常）。"""

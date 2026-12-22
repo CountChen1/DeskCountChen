@@ -295,10 +295,10 @@ class QuickSettingsRowTests(unittest.TestCase):
 class OverlaySideTests(unittest.TestCase):
     """设置浮窗改位置 → 落到配置 + 下发给图标窗口，且不动邻居。"""
 
-    def _overlay(self):
+    def _overlay(self, mode: str = MODE_FREE):
         from tests.test_desktop_icon_personalization import _make_overlay
 
-        overlay, cfg, _cats = _make_overlay(MODE_FREE, "cat_a", "cat_b")
+        overlay, cfg, _cats = _make_overlay(mode, "cat_a", "cat_b")
         self.addCleanup(overlay.stop)
         return overlay, cfg
 
@@ -321,6 +321,44 @@ class OverlaySideTests(unittest.TestCase):
             self.assertEqual(cfg.icon_label_side(slot.cat_id), "top")
         for win in overlay.windows.values():
             self.assertEqual(win._label_side, "top")
+
+    def test_switching_orientation_keeps_the_picture_in_place(self) -> None:
+        """上下 ↔ 左右 切换时，图片中心必须原地不动（用户实测反馈）。"""
+        overlay, _cfg = self._overlay()
+        before = {cid: (p.x + p.w / 2.0, p.y + p.h / 2.0)
+                  for cid, p in overlay._placements.items()}
+        for side in ("left", "top", "right", "bottom"):
+            overlay.set_icon_label_side("cat_a", {"side": side})
+            after = overlay._placements["cat_a"]
+            cx, cy = before["cat_a"]
+            self.assertLessEqual(abs(after.x + after.w / 2.0 - cx), 1,
+                                 f"{side}: 图片被横向挪走了")
+            self.assertLessEqual(abs(after.y + after.h / 2.0 - cy), 1,
+                                 f"{side}: 图片被纵向挪走了")
+
+    def test_switching_orientation_in_band_layout_keeps_centres(self) -> None:
+        from app.desktop_icons import MODE_ROW
+
+        overlay, _cfg = self._overlay(mode=MODE_ROW)
+        before = {cid: (p.x + p.w / 2.0, p.y + p.h / 2.0)
+                  for cid, p in overlay._placements.items()}
+        overlay.set_icon_label_side("cat_a", {"side": "left"})
+        for cid, (cx, cy) in before.items():
+            placed = overlay._placements[cid]
+            self.assertLessEqual(abs(placed.x + placed.w / 2.0 - cx), 1,
+                                 f"{cid}: 横条布局下换方向，图片横向挪走了")
+            self.assertLessEqual(abs(placed.y + placed.h / 2.0 - cy), 1,
+                                 f"{cid}: 横条布局下换方向，图片纵向挪走了")
+
+    def test_apply_all_also_keeps_pictures_in_place(self) -> None:
+        overlay, _cfg = self._overlay()
+        before = {cid: (p.x + p.w / 2.0, p.y + p.h / 2.0)
+                  for cid, p in overlay._placements.items()}
+        overlay.set_icon_label_side("", {"side": "left", "apply_all": True})
+        for cid, (cx, cy) in before.items():
+            placed = overlay._placements[cid]
+            self.assertLessEqual(abs(placed.x + placed.w / 2.0 - cx), 1, f"{cid}: 横向挪走了")
+            self.assertLessEqual(abs(placed.y + placed.h / 2.0 - cy), 1, f"{cid}: 纵向挪走了")
 
     def test_dispatch_routes_the_menu_action(self) -> None:
         from app.desktop_icons.context_menu import ContextMenuBuilder

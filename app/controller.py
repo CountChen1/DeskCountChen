@@ -823,18 +823,33 @@ class AppController(QObject):
         logger.info("新增图标指向路径: %s (%s)", folder, cat.id)
         self._after_categories_changed()
 
-    def accept_dropped_files(self, cat_id: str, paths) -> None:
+    def accept_dropped_files(self, cat_id: str, dropped) -> None:
+        """拖放收纳的总入口：任何异常都不许冒到 Qt 事件循环（会整程序退出）。"""
+        try:
+            self._accept_dropped_files(cat_id, dropped)
+        except Exception as exc:  # noqa: BLE001 - 拖放来自外部进程，兜住所有异常
+            logger.error("拖放收纳异常（图标 %s）: %s", cat_id, exc, exc_info=True)
+            QMessageBox.warning(
+                None, brand.PRODUCT_NAME,
+                f"这次拖放没能完成：{exc}\n\n"
+                "文件应该还在原处，可以重试一次或直接把文件拖进分类文件夹。",
+            )
+
+    def _accept_dropped_files(self, cat_id: str, dropped) -> None:
         """文件被拖到桌面分类图标上松手：收进这个分类指向的文件夹。
 
         快捷方式（.lnk/.url）→ 移进去（按住 Ctrl 复制）；其它文件 → 在该文件夹
         里建一个指向它的快捷方式（按住 Shift 才搬原件）。详情见
         :mod:`app.drop_intake`。
+
+        注意参数名不能叫 ``paths``：那会遮蔽 ``app.paths`` 模块（3.3.0 首次
+        上线就栽在这，拖完什么也没发生）。
         """
         cat = self.cfg.find(str(cat_id or ""))
         if cat is None:
             logger.warning("拖放收纳失败：分类已不存在 %s", cat_id)
             return
-        items = [str(p) for p in (paths or []) if str(p or "").strip()]
+        items = [str(p) for p in (dropped or []) if str(p or "").strip()]
         if not items:
             return
         folder = category_ops.resolve_category_dir(cat.dir, paths.DATA_ROOT)

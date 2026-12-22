@@ -11,8 +11,10 @@
 from __future__ import annotations
 
 import tempfile
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from app import category_cleanup, drop_intake
 
@@ -163,6 +165,91 @@ class DropIntakeTests(unittest.TestCase):
         result = drop_intake.IntakeResult(moved=[Path("a")], linked=[Path("b")])
         self.assertIn("移入 1", result.summary())
         self.assertIn("新建快捷方式 1", result.summary())
+
+
+class ControllerDropIntakeTests(unittest.TestCase):
+    """回归：拖放真的把文件放进去（3.3.0 首次上线把参数命名成 paths，
+    遮蔽了 app.paths 模块，抛 AttributeError 整程序退出，用户拖完什么都没有）。"""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="dbx_ctrl_drop_")
+        self.root = Path(self._tmp.name)
+        self.folder = self.root / "社交通讯"
+        self.folder.mkdir()
+        src = self.root / "微信.lnk"
+        src.write_text("x", encoding="utf-8")
+        self.src = src
+
+        from app import controller as controller_mod
+
+        self.controller_mod = controller_mod
+        self._patches = [
+            mock.patch.object(controller_mod, "input_watch",
+                              types.SimpleNamespace(control_key_down=lambda: False,
+                                                    shift_key_down=lambda: False)),
+            mock.patch.object(controller_mod, "QMessageBox"),
+        ]
+        for p in self._patches:
+            p.start()
+
+    def tearDown(self) -> None:
+        for p in reversed(self._patches):
+            p.stop()
+        self._tmp.cleanup()
+
+    def _controller(self):
+        from app.controller import AppController
+
+        cat = types.SimpleNamespace(id="cat_a", label="社交通讯", dir=str(self.folder))
+        cfg = types.SimpleNamespace(find=lambda cid: cat if cid == "cat_a" else None,
+                                    clear_deleted_dir=lambda key: False)
+        ns = types.SimpleNamespace(
+            cfg=cfg,
+            folder_models={},
+            refresh_category=lambda cid: self.refreshed.append(cid),
+            refreshed_ok=True,
+        )
+        self.refreshed = ns.refreshed = []
+        ns.accept_dropped_files = types.MethodType(
+            AppController.accept_dropped_files, ns
+        )
+        ns._accept_dropped_files = types.MethodType(
+            AppController._accept_dropped_files, ns
+        )
+        return ns
+
+    def test_shortcut_lands_in_category_folder(self) -> None:
+        ns = self._controller()
+        ns.accept_dropped_files("cat_a", [str(self.src)])
+        self.assertTrue((self.folder / "微信.lnk").is_file(),
+                        "拖进来的快捷方式必须真的出现在分类文件夹里")
+        self.assertFalse(self.src.exists(), "默认是移动")
+        self.assertEqual(self.refreshed, ["cat_a"], "放完要刷新面板数据")
+
+    def test_unknown_category_is_ignored(self) -> None:
+        ns = self._controller()
+        ns.accept_dropped_files("nope", [str(self.src)])
+        self.assertTrue(self.src.exists())
+        self.assertEqual(self.refreshed, [])
+
+    def test_empty_payload_does_nothing(self) -> None:
+        ns = self._controller()
+        ns.accept_dropped_files("cat_a", [])
+        self.assertEqual(self.refreshed, [])
+
+    def test_missing_folder_warns(self) -> None:
+        ns = self._controller()
+        self.folder.rmdir()
+        ns.accept_dropped_files("cat_a", [str(self.src)])
+        self.controller_mod.QMessageBox.warning.assert_called_once()
+        self.assertTrue(self.src.exists())
+
+    def test_exception_is_contained(self) -> None:
+        """任何内部异常都不能冒到 Qt 事件循环（冒了整程序退出）。"""
+        ns = self._controller()
+        ns.cfg.find = lambda cid: (_ for _ in ()).throw(RuntimeError("炸了"))
+        ns.accept_dropped_files("cat_a", [str(self.src)])
+        self.controller_mod.QMessageBox.warning.assert_called_once()
 
 
 if __name__ == "__main__":

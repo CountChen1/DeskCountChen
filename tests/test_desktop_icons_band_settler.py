@@ -93,6 +93,26 @@ class BandSettlerTests(unittest.TestCase):
         self.clock.advance(30.0)
         self.assertEqual(self.settler.update([BOTTOM, SIDE]), (BOTTOM, SIDE))
 
+    def test_band_that_keeps_resizing_never_takes_effect(self) -> None:
+        """悬停弹出的卡片：出现后被撑大、还在抽尺寸。几何一动就重新计时，永远不生效。"""
+        self.settler.update([BOTTOM])
+        self.clock.advance(TICK)
+        self.assertEqual(self.settler.update([BOTTOM, EFFECT]), (BOTTOM,))
+        # 真机日志里的两次矩形：(1344,719,216,374) -> (1340,728,215,373)
+        grown = (1344, 719, 216, 374)
+        shrunk = (1340, 728, 215, 373)
+        self.clock.advance(TICK)
+        self.assertEqual(self.settler.update([BOTTOM, grown]), (BOTTOM,))
+        for _ in range(20):  # 反复"变大 5 秒、再抽一下尺寸"，一次也熬不过稳定期
+            self.clock.advance(5.0)
+            self.assertEqual(self.settler.update([BOTTOM, grown]), (BOTTOM,))
+            self.clock.advance(0.5)
+            self.assertEqual(self.settler.update([BOTTOM, shrunk]), (BOTTOM,))
+            self.clock.advance(5.0)
+            self.assertEqual(self.settler.update([BOTTOM, shrunk]), (BOTTOM,))
+            self.clock.advance(0.5)
+            self.assertEqual(self.settler.update([BOTTOM, grown]), (BOTTOM,))
+
     def test_jitter_within_tolerance_keeps_identity(self) -> None:
         jittered = (BOTTOM[0] + 3, BOTTOM[1] - 2, BOTTOM[2] - 4, BOTTOM[3] + 1)
         self.settler.update([BOTTOM])
@@ -201,11 +221,17 @@ class OverlayBandTests(unittest.TestCase):
         overlay._hud_bands_logical = lambda: list(detected)
         overlay.apply_layout()
         detected.append((300, 500, 200, 150))  # 用户新放了一个常驻挂件
-        for _ in range(4):  # 下一个周期才首次检测到它；此后连续存在 4.5s 内都不生效
+        first_seen = clock.now + TICK  # 下一次看门狗周期才首次检测到它
+        clock.advance(TICK)
+        overlay.apply_layout()
+        self.assertEqual(overlay._bands_used, ((0, 700, 800, 100),))
+        # 从首次看到它起，不到稳定期都不生效
+        while clock.now + TICK < first_seen + BAND_SETTLE_S:
             clock.advance(TICK)
             overlay.apply_layout()
-            self.assertEqual(overlay._bands_used, ((0, 700, 800, 100),))
-        clock.advance(TICK)  # 已连续存在 6.0s：到稳定期
+            self.assertEqual(overlay._bands_used, ((0, 700, 800, 100),),
+                             "稳定期没到，常驻带也不能立刻生效")
+        clock.advance(TICK)  # 连续存在满稳定期
         overlay.apply_layout()
         self.assertEqual(overlay._bands_used, ((0, 700, 800, 100), (300, 500, 200, 150)))
 

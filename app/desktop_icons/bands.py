@@ -5,10 +5,17 @@
 会随着用户的每一次点击跳动一下再跳回去。稳定器记录每条带的连续存在时长：
 
 - 启动时已经在场的挂件立即生效（它们本来就在桌面上，不存在"跳一下"的过程）；
-- 之后新出现的带，要连续存在满 ``settle_s`` 秒才参与避让；
+- 之后新出现的带，要连续存在满 ``settle_s`` 秒、且这段时间里几何一动不动，
+  才参与避让；
 - 已参与的带消失后，自首次检测到它缺席起仍保留 ``settle_s`` 秒（防检测抖动），
   之后才停止避让；
 - 没熬过稳定期就消失的瞬时带立即丢弃，存在时长不会跨次累加。
+
+2026-12-22 真机现象：鼠标悬停在任务栏右下角托盘区时，某个会弹出 / 收起的悬浮
+卡片（216×374 这类竖长条，弹出后还会慢慢抽一下尺寸）被判成挂件带，图标行整体
+左移两格，卡片收起后再排回去。这类"悬停就出现、还在变尺寸"的窗口不该算常驻
+挂件，所以稳定期拉长，并要求几何在整段稳定期内保持不变（``BAND_STABLE_PX``）：
+尺寸还在动的窗口每动一次就重新计时，永远熬不过稳定期。
 """
 
 from __future__ import annotations
@@ -18,10 +25,14 @@ from typing import Callable, Sequence
 
 Rect = tuple[int, int, int, int]
 
-# 新出现的挂件带要连续存在这么久才参与避让（SAO 点击特效约 1.5s，系统通知约 5s）
-BAND_SETTLE_S = 6.0
+# 新出现的挂件带要连续存在这么久才参与避让（SAO 点击特效约 1.5s，系统通知约 5s，
+# 托盘悬停卡片能挂十几秒，所以留足余量：真正常驻的挂件启动时就在场，不用等）
+BAND_SETTLE_S = 20.0
 # 两次检测的矩形各分量相差不超过这么多像素视为同一个挂件（动画 / 取整抖动）
 BAND_MATCH_PX = 24
+# 稳定期内几何允许的抖动：超过它就认为这个窗口还在动（动画 / 悬停卡片伸缩），
+# 稳定计时重新开始，免得图标被一个正在变形的窗口推来推去
+BAND_STABLE_PX = 6
 
 
 class _Track:
@@ -42,9 +53,11 @@ class BandSettler:
     """喂入每次检测到的全部挂件带，返回当前应参与避让的那一部分。"""
 
     def __init__(self, settle_s: float = BAND_SETTLE_S, match_px: int = BAND_MATCH_PX,
-                 clock: Callable[[], float] | None = None) -> None:
+                 clock: Callable[[], float] | None = None,
+                 stable_px: int = BAND_STABLE_PX) -> None:
         self.settle_s = max(0.0, float(settle_s))
         self.match_px = max(0, int(match_px))
+        self.stable_px = max(0, int(stable_px))
         self._clock = clock if clock is not None else time.monotonic
         self._tracks: list[_Track] = []
         self._primed = False
@@ -62,8 +75,14 @@ class BandSettler:
                 matched.add(len(self._tracks) - 1)
             else:
                 matched.add(index)
-                self._tracks[index].rect = band
-                self._tracks[index].absent_since = None
+                track = self._tracks[index]
+                if (not track.active and track.absent_since is None
+                        and not _close(track.rect, band, self.stable_px)):
+                    # 还在稳定期内又动了尺寸 / 位置：这个窗口明显还在变形（悬停卡片
+                    # 弹出后被撑大、动画收放），稳定计时从头开始
+                    track.present_since = now
+                track.rect = band
+                track.absent_since = None
         for i, track in enumerate(self._tracks):
             if i not in matched and track.absent_since is None:
                 track.absent_since = now

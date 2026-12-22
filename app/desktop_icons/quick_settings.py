@@ -80,9 +80,11 @@ POPUP_GAP_PX = 12
 # 左键长按多久才开始拖面板（毫秒）。低于这个时长的点击照常交给按钮/输入框，
 # 滑块这种"按下就跳值"的控件仍然拖自己的拇指。
 DRAG_LONG_PRESS_MS = 350
-# 「边框大小」拉条：相对默认边框的百分比范围（100% = 默认）
-FRAME_SCALE_MIN_PCT = 50
-FRAME_SCALE_MAX_PCT = 300
+# 「边框大小」拉条：0% = 图标区能缩到的最小边框，100% = 能放到最大边框。
+# 两端都直接取 MIN_ICON_PX / MAX_ICON_PX 换算出来的外框，滑到底就是真的到头，
+# 不会出现"拉到 190% 之后拖不动"的空行程。
+FRAME_SCALE_MIN_PCT = 0
+FRAME_SCALE_MAX_PCT = 100
 
 _BTN_QSS = """
 QPushButton {
@@ -441,7 +443,7 @@ class IconQuickSettings(QWidget):
         )
         self._sync_border_color_ui()
 
-        # 边框大小：等比缩放整个边框（100% = 默认），图标与文字不跟着变
+        # 边框大小：0% = 最小边框，100% = 最大边框（默认大小落在中间某处）
         self._frame_slider = self._slider_row(
             "边框大小",
             FRAME_SCALE_MIN_PCT,
@@ -451,7 +453,8 @@ class IconQuickSettings(QWidget):
             suffix="%",
         )
         self._frame_slider.setToolTip(
-            "按比例缩放图标边框（100% 就是默认大小）。\n"
+            "0% 是图标能缩到的最小边框，100% 是能放到最大边框，"
+            f"默认大小约 {self._default_frame_pct()}%。\n"
             "只改边框，图标与文字尺寸不变；也可以直接把鼠标移到图标边框上拖动。"
         )
 
@@ -1086,31 +1089,53 @@ class IconQuickSettings(QWidget):
         base = int(getattr(self._config, "icon_px", DEFAULT_ICON_PX) or DEFAULT_ICON_PX)
         return frame_size(base, base, ICON_PADDING_PX, DEFAULT_FONT_PX)
 
+    def _frame_bounds(self) -> tuple[tuple[int, int], tuple[int, int]]:
+        """拉条两端的真实外框（最小, 最大）：直接由图标区尺寸上下限换算。
+
+        图标区能缩到 MIN_ICON_PX、放到 MAX_ICON_PX，外框就是这两个尺寸加默认
+        边距与文字行——拉条 0% / 100% 正好顶到这两头，中间没有拉不动的空行程。
+        """
+        return (
+            frame_size(MIN_ICON_PX, MIN_ICON_PX, ICON_PADDING_PX, DEFAULT_FONT_PX),
+            frame_size(MAX_ICON_PX, MAX_ICON_PX, ICON_PADDING_PX, DEFAULT_FONT_PX),
+        )
+
+    def _scale_of_width(self, width: int) -> int:
+        """外框宽度 → 拉条百分比（0% = 最小边框，100% = 最大边框）。"""
+        (min_w, _min_h), (max_w, _max_h) = self._frame_bounds()
+        if max_w <= min_w:
+            return FRAME_SCALE_MAX_PCT
+        pct = int(round((int(width) - min_w) * 100 / (max_w - min_w)))
+        return max(FRAME_SCALE_MIN_PCT, min(FRAME_SCALE_MAX_PCT, pct))
+
+    def _default_frame_pct(self) -> int:
+        """默认边框在拉条上的位置（图标尺寸是默认值时的百分比）。"""
+        base_width, _base_height = self._default_frame()
+        return self._scale_of_width(base_width)
+
     def _frame_scale(self) -> int:
-        """当前边框相当于默认的百分比（100 = 默认大小）。"""
+        """当前边框在拉条上的百分比（0 = 最小，100 = 最大）。"""
         slot = self._config.slot_for(self._cat_id)
         base = int(getattr(self._config, "icon_px", DEFAULT_ICON_PX) or DEFAULT_ICON_PX)
         width, _height = frame_size(
             slot_px(slot, base), slot_h(slot, base), slot_pad(slot), slot_font(slot)
         )
-        base_width, _base_height = self._default_frame()
-        pct = int(round(width / max(1, base_width) * 100))
-        return max(FRAME_SCALE_MIN_PCT, min(FRAME_SCALE_MAX_PCT, pct))
+        return self._scale_of_width(width)
 
     def _frame_metrics(self, value: int) -> tuple[int, int]:
-        """边框比例（%）→ 图标区宽高；100% 直接给 0/0（= 默认，随整组图标大小走）。"""
-        base_width, base_height = self._default_frame()
-        if int(value) == 100:
-            return 0, 0
-        width = max(MIN_ICON_PX,
-                    int(round(base_width * int(value) / 100)) - 2 * ICON_PADDING_PX)
-        height = max(MIN_ICON_PX,
-                     int(round(base_height * int(value) / 100)) - 2 * ICON_PADDING_PX
-                     - label_height(DEFAULT_FONT_PX))
+        """拉条百分比 → 图标区宽高（宽高各按自己的上下限线性插值）。"""
+        (min_w, min_h), (max_w, max_h) = self._frame_bounds()
+        pct = max(0, min(100, int(value)))
+        frame_w = min_w + (max_w - min_w) * pct / 100.0
+        frame_h = min_h + (max_h - min_h) * pct / 100.0
+        width = int(round(frame_w)) - 2 * ICON_PADDING_PX
+        height = int(round(frame_h)) - 2 * ICON_PADDING_PX - label_height(DEFAULT_FONT_PX)
+        width = max(MIN_ICON_PX, min(MAX_ICON_PX, width))
+        height = max(MIN_ICON_PX, min(MAX_ICON_PX, height))
         return width, height
 
     def _on_frame_scale_changed(self, value: int) -> None:
-        """拉条改边框比例：换算成图标区宽高下发（100% 直接回到默认值）。"""
+        """拉条改边框大小：换算成图标区宽高下发。"""
         width, height = self._frame_metrics(int(value))
         self._live(
             ContextMenuBuilder.ACTION_SET_ICON_FRAME,
@@ -1134,7 +1159,8 @@ class IconQuickSettings(QWidget):
             self._borderless.setChecked(False)
         finally:
             self._syncing = False
-        self._set_slider(self._frame_slider, 100, "100%")
+        self._set_slider(self._frame_slider, self._default_frame_pct(),
+                         f"{self._default_frame_pct()}%")
         self._show_hint("边框已恢复默认。")
 
     def _choose_label_color(self) -> None:

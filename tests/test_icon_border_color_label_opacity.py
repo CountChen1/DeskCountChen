@@ -248,22 +248,24 @@ class QuickSettingsLayoutTests(unittest.TestCase):
         frame_index = next(i for i, row in enumerate(rows) if panel._frame_slider in row)
         self.assertGreater(border_index, font_index, "边框设置要在文字大小拉条下面")
         self.assertEqual(frame_index, border_index + 1, "边框大小拉条紧跟在边框设置下面")
-        self.assertEqual(panel._frame_slider.value(), 100, "默认比例 100%")
+        self.assertEqual(panel._frame_slider.value(), panel._default_frame_pct(),
+                         "没改过边框时拉条停在默认位置")
 
     def test_frame_slider_dispatches_frame_size(self) -> None:
         panel = self._panel()
         calls: list[tuple[str, object]] = []
         panel._dispatch = lambda action, value: calls.append((action, value))
-        panel._frame_slider.setValue(150)
+        # 现在是 0% = 最小边框、100% = 最大边框（见 test_frame_slider_range）
+        panel._frame_slider.setValue(50)
         action, payload = calls[-1]
         self.assertEqual(action, "set_icon_frame")
-        # 默认框 76x98 → 150% = 114x147；扣掉两侧边距与底部文字行
-        self.assertEqual(payload["width"], 114 - 12)
-        self.assertEqual(payload["height"], 147 - 12 - 22)
+        self.assertEqual(payload["width"], panel._frame_metrics(50)[0])
+        self.assertEqual(payload["height"], panel._frame_metrics(50)[1])
+        self.assertGreater(payload["width"], 0)
         self.assertFalse(payload["apply_all"], "没勾全局时只改当前图标")
-        panel._frame_slider.setValue(100)
-        self.assertEqual(calls[-1][1]["width"], 0, "100% 直接回默认值")
-        self.assertEqual(calls[-1][1]["height"], 0)
+        panel._frame_slider.setValue(0)
+        self.assertEqual(calls[-1][1]["width"], panel._frame_metrics(0)[0])
+        self.assertEqual(calls[-1][1]["height"], panel._frame_metrics(0)[1])
 
     def test_frame_slider_follows_apply_all(self) -> None:
         """「应用至全局」也要管边框大小拉条。"""
@@ -288,7 +290,8 @@ class QuickSettingsLayoutTests(unittest.TestCase):
         self.assertEqual(calls[-1][1]["cat_id"], RING_CATS[0].id)
         self.assertFalse(calls[-1][1]["apply_all"])
         self.assertFalse(panel._borderless.isChecked(), "无边框模式要跟着复位")
-        self.assertEqual(panel._frame_slider.value(), 100, "拉条回到 100%")
+        self.assertEqual(panel._frame_slider.value(), panel._default_frame_pct(),
+                         "拉条回到默认位置")
 
     def test_label_opacity_slider_exists_below_label_color(self) -> None:
         panel = self._panel()

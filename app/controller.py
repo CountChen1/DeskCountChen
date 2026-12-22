@@ -838,9 +838,8 @@ class AppController(QObject):
     def _accept_dropped_files(self, cat_id: str, dropped) -> None:
         """文件被拖到桌面分类图标上松手：收进这个分类指向的文件夹。
 
-        快捷方式（.lnk/.url）→ 移进去（按住 Ctrl 复制）；其它文件 → 在该文件夹
-        里建一个指向它的快捷方式（按住 Shift 才搬原件）。详情见
-        :mod:`app.drop_intake`。
+        **默认是复制**（和拖放时系统显示的"复制"一致，原文件不被动）；按住 Shift
+        才是剪切——快捷方式原件搬走、真文件搬原件。详情见 :mod:`app.drop_intake`。
 
         注意参数名不能叫 ``paths``：那会遮蔽 ``app.paths`` 模块（3.3.0 首次
         上线就栽在这，拖完什么也没发生）。
@@ -862,22 +861,21 @@ class AppController(QObject):
             return
 
         try:
-            ctrl_down = bool(input_watch.control_key_down())
             shift_down = bool(input_watch.shift_key_down())
         except Exception:  # noqa: BLE001 - 拿不到修饰键就按默认语义走
-            ctrl_down = shift_down = False
+            shift_down = False
 
         guard = {Path(sys.executable).resolve()} if getattr(sys, "frozen", False) else set()
         result = drop_intake.intake(
             folder,
             items,
-            copy_mode=ctrl_down,
+            copy_mode=not shift_down,
             move_original=shift_down,
             app_paths=guard,
         )
         logger.info(
-            "拖放收纳: 分类=%s 文件夹=%s Ctrl=%s Shift=%s 结果=%s",
-            cat.label, folder, ctrl_down, shift_down, result.summary(),
+            "拖放收纳: 分类=%s 文件夹=%s 模式=%s 结果=%s",
+            cat.label, folder, "剪切(Shift)" if shift_down else "复制", result.summary(),
         )
 
         if result.changed:

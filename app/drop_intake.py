@@ -1,12 +1,13 @@
 """拖到桌面分类图标上松手 = 把文件收进该分类指向的文件夹。
 
-用户口径（2026-12-22）：
+用户口径（2026-12-22，含当日实测修正）：
 
 * 抽屉面板点一下就失焦消失，当不了拖放目标；所以落点是**桌面上那个分类图标**。
-* 拖来的是快捷方式（``.lnk`` / ``.url``）：直接放进分类文件夹（默认移动，
-  按住 Ctrl 变复制）。
-* 拖来的是 exe、文档、文件夹这类真东西：默认**不动原件**，只在分类文件夹里
-  生成一个指向它的快捷方式；按住 Shift 才把原件整个搬进去。
+* 默认一律是**复制**——和拖放时系统显示的"复制"字样保持一致，**原文件不会被拿走**：
+  拖来的是快捷方式（``.lnk`` / ``.url``）→ 复制一份进分类文件夹；
+  拖来的是 exe、文档、文件夹这类真东西 → 原件不动，在分类文件夹里生成一个
+  指向它的快捷方式。
+* 只有按住 **Shift** 才是"剪切"：原件搬进分类文件夹（快捷方式也是搬走）。
 * 名字撞了就加 `` (2)``、`` (3)``，不覆盖已有文件。
 * 源文件本来就在这个文件夹里 → 跳过（不能自己搬自己）。
 * 拖进来的是本程序自己 → 跳过。
@@ -109,7 +110,7 @@ def intake(
     folder: Path,
     paths,
     *,
-    copy_mode: bool = False,
+    copy_mode: bool = True,
     move_original: bool = False,
     make_link=None,
     app_paths=(),
@@ -119,9 +120,9 @@ def intake(
     参数
     ----
     copy_mode
-        True = 连快捷方式也复制（按住 Ctrl 拖）。
+        默认 True：快捷方式复制进来，**原文件留在原处**（与拖动时显示的"复制"一致）。
     move_original
-        True = 真文件也搬原件（按住 Shift 拖）；默认只在文件夹里建快捷方式。
+        True = 按住 Shift 的"剪切"：快捷方式与真文件都把原件搬进分类文件夹。
     make_link
         ``make_link(dest, target) -> None``，默认使用 Win32 的
         :func:`app.win32.shell_link.create_shortcut`（延迟导入，纯测试可注入假实现）。
@@ -168,7 +169,8 @@ def intake(
             is_shortcut = src.suffix.lower() in SHORTCUT_SUFFIXES
             if is_shortcut or move_original:
                 dest = unique_path(dest_folder, src.name)
-                if copy_mode:
+                # 只有明确按住 Shift（move_original）才搬原件；其余一律复制
+                if copy_mode and not move_original:
                     _copy(src, dest)
                     result.copied.append(dest)
                 else:

@@ -89,21 +89,32 @@ class DropIntakeTests(unittest.TestCase):
         path.write_text("x", encoding="utf-8")
         return path
 
-    def test_shortcut_is_moved_in(self) -> None:
+    def test_shortcut_is_copied_by_default(self) -> None:
+        """默认复制：原文件必须留着（用户实测"拖完桌面快捷方式没了"）。"""
         src = self._file("微信.lnk")
         result = drop_intake.intake(self.folder, [src], make_link=self._make_link)
         self.assertTrue((self.folder / "微信.lnk").is_file())
-        self.assertFalse(src.exists(), "快捷方式默认是移动")
-        self.assertEqual(len(result.moved), 1)
+        self.assertTrue(src.exists(), "默认是复制，源文件不许被拿走")
+        self.assertEqual(len(result.copied), 1)
+        self.assertEqual(result.moved, [])
         self.assertTrue(result.changed)
 
-    def test_shortcut_can_be_copied_with_ctrl(self) -> None:
+    def test_shift_moves_the_shortcut(self) -> None:
+        """按住 Shift 才是剪切：快捷方式从原处搬走。"""
         src = self._file("微信.lnk")
-        result = drop_intake.intake(self.folder, [src], copy_mode=True,
-                                    make_link=self._make_link)
+        result = drop_intake.intake(self.folder, [src], copy_mode=False,
+                                    move_original=True, make_link=self._make_link)
         self.assertTrue((self.folder / "微信.lnk").is_file())
-        self.assertTrue(src.exists(), "Ctrl 是复制，源文件要留着")
-        self.assertEqual(len(result.copied), 1)
+        self.assertFalse(src.exists(), "Shift 是剪切")
+        self.assertEqual(len(result.moved), 1)
+
+    def test_copy_mode_flag_is_respected(self) -> None:
+        src = self._file("网易云.lnk")
+        result = drop_intake.intake(self.folder, [src], copy_mode=False,
+                                    make_link=self._make_link)
+        self.assertTrue((self.folder / "网易云.lnk").is_file())
+        self.assertFalse(src.exists())
+        self.assertEqual(len(result.moved), 1)
 
     def test_other_file_makes_shortcut_and_keeps_original(self) -> None:
         src = self._file("报价单.xlsx")
@@ -223,7 +234,7 @@ class ControllerDropIntakeTests(unittest.TestCase):
         ns.accept_dropped_files("cat_a", [str(self.src)])
         self.assertTrue((self.folder / "微信.lnk").is_file(),
                         "拖进来的快捷方式必须真的出现在分类文件夹里")
-        self.assertFalse(self.src.exists(), "默认是移动")
+        self.assertTrue(self.src.exists(), "默认复制，桌面上的原件不许消失")
         self.assertEqual(self.refreshed, ["cat_a"], "放完要刷新面板数据")
 
     def test_unknown_category_is_ignored(self) -> None:

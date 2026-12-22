@@ -151,10 +151,34 @@ def label_height(font_px: int) -> int:
     return max(LABEL_HEIGHT_PX // 2, int(font_px) + LABEL_PADDING_PX)
 
 
+# 文字显示位置：上下是横排（占一条横向文字行），左右是竖排（占一条竖向文字列）。
+LABEL_SIDES = ("bottom", "top", "left", "right")
+LABEL_SIDE_DEFAULT = "bottom"
+
+
+def normalize_label_side(side: Any) -> str:
+    """把任意输入规整成四个合法位置之一（非法 / 空 = 下方）。"""
+    text = str(side or "").strip().casefold()
+    return text if text in LABEL_SIDES else LABEL_SIDE_DEFAULT
+
+
+def slot_label_side(slot: Any) -> str:
+    """该槽位配置的文字显示位置。"""
+    return normalize_label_side(getattr(slot, "label_side", ""))
+
+
 def frame_size(w_px: int, h_px: int, pad: int = ICON_PADDING_PX,
-               font_px: int = DEFAULT_FONT_PX) -> tuple[int, int]:
-    """外框（窗口）尺寸 = 图标区 + 四周边距 + 底部文字行。"""
-    return int(w_px) + 2 * int(pad), int(h_px) + 2 * int(pad) + label_height(font_px)
+               font_px: int = DEFAULT_FONT_PX, side: str = LABEL_SIDE_DEFAULT
+               ) -> tuple[int, int]:
+    """外框（窗口）尺寸 = 图标区 + 四周边距 + 一条文字行 / 文字列。
+
+    文字在上下：外框比图标区高一条文字行；文字在左右：外框反而更宽一条文字列，
+    高度回到"图标 + 边距"（不再预留底部文字行）。
+    """
+    line = label_height(font_px)
+    if normalize_label_side(side) in ("left", "right"):
+        return int(w_px) + 2 * int(pad) + line, int(h_px) + 2 * int(pad)
+    return int(w_px) + 2 * int(pad), int(h_px) + 2 * int(pad) + line
 
 
 def slot_frame(slot: Any, default_px: int) -> tuple[int, int]:
@@ -163,7 +187,8 @@ def slot_frame(slot: Any, default_px: int) -> tuple[int, int]:
     边距与文字行固定用默认口径：改"图标大小 / 文字大小"绝不再改变边框大小，
     放不下的部分由绘制层裁剪隐藏（边框只跟鼠标拖边框的缩放走）。
     """
-    return frame_size(slot_px(slot, default_px), slot_h(slot, default_px))
+    return frame_size(slot_px(slot, default_px), slot_h(slot, default_px),
+                      side=slot_label_side(slot))
 
 
 def slot_content(slot: Any, default_px: int) -> int:

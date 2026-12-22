@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QAbstractButton,
     QAbstractSlider,
     QApplication,
+    QButtonGroup,
     QCheckBox,
     QFrame,
     QHBoxLayout,
@@ -58,6 +59,7 @@ from app.desktop_icons.layout import (
     DEFAULT_FONT_PX,
     DEFAULT_ICON_PX,
     ICON_PADDING_PX,
+    LABEL_SIDE_DEFAULT,
     MAX_ICON_PX,
     MIN_ICON_PX,
     RING_SLOT_CAPACITY,
@@ -384,6 +386,32 @@ class IconQuickSettings(QWidget):
         )
         self._font_slider.setToolTip("只改文字字号，边框高度不变；超出文字行的部分自动裁掉。")
 
+        # -- 文字显示位置（放在「边框设置」上方一行，用户指定） ------------------
+        # 上方 / 下方 = 横排文字；左边 / 右边 = 竖排文字（四个里同时只有一个生效）
+        self._label_side_group = QButtonGroup(self)
+        self._label_side_group.setExclusive(True)
+        self._label_side_btns: dict[str, QPushButton] = {}
+        side_now = str(config.icon_label_side(self._cat_id) or LABEL_SIDE_DEFAULT)
+        for side, text, tip in (
+            ("top", "上方", "文字横排显示在图标上方"),
+            ("bottom", "下方", "文字横排显示在图标下方"),
+            ("left", "左边", "文字竖排显示在图标左边"),
+            ("right", "右边", "文字竖排显示在图标右边"),
+        ):
+            btn = QPushButton(text)
+            btn.setCheckable(True)
+            btn.setChecked(side == side_now)
+            btn.setToolTip(tip + "；超出边框的部分自动裁掉，不显示")
+            btn.setStyleSheet(_BTN_QSS)
+            self._label_side_group.addButton(btn)
+            btn.toggled.connect(
+                lambda checked, value=side: self._on_label_side_toggled(value, checked)
+            )
+            self._label_side_btns[side] = btn
+        body.addLayout(
+            self._section_row("文字显示位置", list(self._label_side_btns.values()))
+        )
+
         # -- 边框设置（整节放在「文字大小」拉条下面，用户指定） ------------------
         self._border_color_btn = QPushButton("边框颜色…")
         self._border_color_btn.setToolTip("打开取色器设置图标边框描边颜色")
@@ -432,8 +460,8 @@ class IconQuickSettings(QWidget):
         self._apply_all = QCheckBox("应用至全局")
         self._apply_all.setToolTip(
             "不勾：只改当前这个图标。\n"
-            "勾上：图标大小、图标下方文字大小、图标透明度、文字透明度、图标背景、"
-            "背景透明度、文字颜色、边框颜色、无边框、边框大小，全部应用到所有分类的图标。"
+            "勾上：图标大小、图标下方文字大小、文字显示位置、图标透明度、文字透明度、"
+            "图标背景、背景透明度、文字颜色、边框颜色、无边框、边框大小，全部应用到所有分类的图标。"
         )
         self._apply_all.toggled.connect(self._on_apply_all_toggled)
         body.addWidget(self._apply_all)
@@ -1166,6 +1194,19 @@ class IconQuickSettings(QWidget):
         self._border_color_btn.setToolTip(
             f"当前边框颜色 {color.upper()}，点击打开取色器" if color
             else "打开取色器设置图标边框描边颜色"
+        )
+
+    def _on_label_side_toggled(self, side: str, checked: bool) -> None:
+        """文字显示位置：上 / 下横排，左 / 右竖排（互斥，未选中不派发）。"""
+        if self._syncing or not checked:
+            return
+        self._live(
+            ContextMenuBuilder.ACTION_SET_ICON_LABEL_SIDE,
+            {
+                "cat_id": self._cat_id,
+                "side": side,
+                "apply_all": self._apply_all.isChecked(),
+            },
         )
 
     def _on_borderless_toggled(self, checked: bool) -> None:

@@ -481,7 +481,8 @@ class WindowLikeResizeTests(unittest.TestCase):
                                  f"{width}x{height}: 图片要水平居中")
             self.assertLessEqual(abs(icon_rect.center().y() - frame.center().y()), 1,
                                  f"{width}x{height}: 图片要垂直居中")
-            self.assertGreaterEqual(label_rect.bottom(), height - 2,
+            # 文字条贴着底边、但要让开边框描边（见 test_icon_label_side）
+            self.assertGreaterEqual(label_rect.bottom(), height - 5,
                                     "文字行要贴边框底边，别把图片挤偏")
 
     def test_icon_center_matches_frame_center_when_icon_is_big(self) -> None:

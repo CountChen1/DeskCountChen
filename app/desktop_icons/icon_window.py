@@ -49,6 +49,7 @@ from app.desktop_icons.layout import (
     frame_size,
     icon_size,
     label_height,
+    normalize_label_side,
 )
 
 logger = logging.getLogger(__name__)
@@ -155,6 +156,8 @@ class IconWindow(QWidget):
         self._label_color: str = ""
         # 文字不透明度（0–100，只作用于图标下方文字）
         self._label_opacity = 100
+        # 文字显示位置：bottom / top / left / right（左右为竖排，外框几何随之变化）
+        self._label_side = "bottom"
         # "" = 自动（玻璃白 / 跟随背景色）；否则为 #RRGGBB
         self._border_color: str = ""
         # 无边框模式：只隐藏边框描边，背景照常
@@ -304,6 +307,14 @@ class IconWindow(QWidget):
         self._label_opacity = max(0, min(100, value))
         self._refresh()
 
+    def set_label_side(self, side: str) -> None:
+        """文字显示位置：bottom / top / left / right（左右为竖排）。"""
+        value = normalize_label_side(side)
+        if value == self._label_side:
+            return
+        self._label_side = value
+        self._refresh()
+
     def set_border_color(self, color: str | None) -> None:
         """边框描边颜色；``""`` / None = 自动（玻璃白 / 跟随背景色）。"""
         self._border_color = str(color or "").strip()
@@ -385,13 +396,23 @@ class IconWindow(QWidget):
         return max(1, min(ICON_PADDING_PX, limit))
 
     def _label_for(self, width: int, height: int, pad: int) -> int:
-        """文字行高度：固定一行默认高度；字号更大时只在行内裁剪，不撑高边框。"""
-        return min(LABEL_HEIGHT_PX, max(8, height - 2 * pad - 8))
+        """文字行高度：固定一行默认高度；字号更大时只在行内裁剪，不撑高边框。
+
+        文字在左右时这条是"文字列宽度"（竖排），所以按宽度算。
+        """
+        span = width if self._label_side in ("left", "right") else height
+        return min(LABEL_HEIGHT_PX, max(8, span - 2 * pad - 8))
 
     def _image_area_of(self, width: int, height: int) -> tuple[int, int]:
-        """给定外框尺寸时留给图片的区域大小（宽, 高）。"""
+        """给定外框尺寸时留给图片的区域大小（宽, 高）。
+
+        文字占哪条边，就从那条边扣掉文字行 / 文字列的厚度。
+        """
         pad = self._pad_for(width, height)
-        return (max(0, width - 2 * pad), max(0, height - 2 * pad - self._label_for(width, height, pad)))
+        line = self._label_for(width, height, pad)
+        if self._label_side in ("left", "right"):
+            return (max(0, width - 2 * pad - line), max(0, height - 2 * pad))
+        return (max(0, width - 2 * pad), max(0, height - 2 * pad - line))
 
     def _pad_px(self) -> int:
         return self._pad_for(self.width(), self.height())
@@ -405,8 +426,9 @@ class IconWindow(QWidget):
 
     def _size_limits(self) -> tuple[int, int, int, int]:
         """外框的最小 / 最大宽、高：按默认边距与文字行换算（与设置无关）。"""
-        min_w, min_h = frame_size(MIN_ICON_PX, MIN_ICON_PX)
-        max_w, max_h = frame_size(MAX_ICON_PX, MAX_ICON_PX)
+        side = self._label_side
+        min_w, min_h = frame_size(MIN_ICON_PX, MIN_ICON_PX, side=side)
+        max_w, max_h = frame_size(MAX_ICON_PX, MAX_ICON_PX, side=side)
         return min_w, max_w, min_h, max_h
 
     def set_placement(self, gx: int, gy: int, w: int, h: int) -> None:
@@ -894,9 +916,21 @@ class IconWindow(QWidget):
         side = int(self._content_px or DEFAULT_ICON_PX)
         icon = QRect(0, 0, side, side)
         icon.moveCenter(rect.center())
-        # 文字贴边框底边排，尽量不压到居中的图片
-        label = QRect(pad, max(0, rect.height() - label_h),
-                      max(0, rect.width() - 2 * pad), label_h)
+        # 文字条贴在被选中的那条边：上下是横排文字行，左右是竖排文字列。
+        # 文字只画在这条里，装不下的部分由 paintEvent 的裁剪直接切掉。
+        # 靠边框的那一侧再让开几个像素（含悬停加粗的描边），保证文字永远压不到边框线上。
+        inset = int(HOVER_BORDER_WIDTH_PX) + 1
+        thin = max(0, label_h - inset)
+        if self._label_side == "top":
+            label = QRect(pad, inset, max(0, rect.width() - 2 * pad), thin)
+        elif self._label_side == "left":
+            label = QRect(inset, pad, thin, max(0, rect.height() - 2 * pad))
+        elif self._label_side == "right":
+            label = QRect(max(0, rect.width() - label_h), pad, thin,
+                          max(0, rect.height() - 2 * pad))
+        else:
+            label = QRect(pad, max(0, rect.height() - label_h),
+                          max(0, rect.width() - 2 * pad), thin)
         return icon, label
 
     def paintEvent(self, ev) -> None:  # noqa: N802
@@ -1006,11 +1040,23 @@ class IconWindow(QWidget):
         # 文字不透明度：只作用于文字，不动图标与背景
         if self._label_opacity < 100:
             painter.setOpacity(max(0.0, self._label_opacity / 100.0))
-        painter.drawText(
-            label_rect,
-            Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
-            self.label,
-        )
+        if self._label_side in ("left", "right"):
+            # 竖排：一个字占一格、从上往下排（汉字竖排的正常样子，字形保持正向）。
+            # 装不下的字落在文字条外，被上面的裁剪连同超出边框的部分一起切掉。
+            fm = painter.fontMetrics()
+            step = max(1, fm.height())
+            count = len(self.label or "")
+            start = label_rect.center().y() - (step * count) // 2
+            for i, ch in enumerate(self.label or ""):
+                cell = QRect(label_rect.left(), start + i * step,
+                             label_rect.width(), step)
+                painter.drawText(cell, Qt.AlignmentFlag.AlignCenter, ch)
+        else:
+            painter.drawText(
+                label_rect,
+                Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
+                self.label,
+            )
         painter.setOpacity(1.0)
         painter.restore()
         painter.end()

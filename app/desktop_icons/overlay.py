@@ -868,6 +868,7 @@ class DesktopIconOverlay(QObject):
         window.set_background(*self.config.icon_background(placement.cat_id))
         window.set_label_color(self.config.icon_label_color(placement.cat_id))
         window.set_label_opacity(self.config.icon_label_opacity(placement.cat_id))
+        window.set_label_side(self.config.icon_label_side(placement.cat_id))
         window.set_border_color(self.config.icon_border_color(placement.cat_id))
         window.set_borderless(self.config.icon_borderless(placement.cat_id))
         window.set_icon_opacity(self.config.icon_opacity(placement.cat_id))
@@ -1371,6 +1372,36 @@ class DesktopIconOverlay(QObject):
             if window is not None:
                 window.set_label_opacity(self.config.icon_label_opacity(str(cid)))
 
+    def set_icon_label_side(self, cat_id: str, payload) -> None:
+        """文字显示位置（上 / 下横排，左 / 右竖排）。
+
+        位置决定外框哪条边多出一条文字行 / 文字列，所以这里要按"改了一个图标
+        的外框尺寸"来处理：只改这一个时其余图标钉在原地，``apply_all`` 才整组重排。
+        """
+        if not isinstance(payload, dict):
+            return
+        side = str(payload.get("side") or "bottom")
+        apply_all = bool(payload.get("apply_all"))
+        if not cat_id and not apply_all:
+            return
+        if apply_all:
+            for slot in self.config.slots:
+                target = str(getattr(slot, "cat_id", "") or "")
+                if not target:
+                    continue
+                self.config.set_icon_label_side(target, side)
+                slot.offset_x, slot.offset_y = 0, 0
+                slot.has_offset = False
+            self._schedule_save()
+            self.apply_layout()
+            return
+        if self.config.slot_for(cat_id) is None:
+            return
+        self._resize_preview.pop(cat_id, None)
+        self._change_icon_geometry(
+            cat_id, lambda: self.config.set_icon_label_side(cat_id, side)
+        )
+
     def set_icon_borderless(self, cat_id: str, payload) -> None:
         """无边框模式开关（只隐藏边框描边，背景照常）。"""
         if not isinstance(payload, dict):
@@ -1716,6 +1747,9 @@ class DesktopIconOverlay(QObject):
         elif action == ContextMenuBuilder.ACTION_SET_ICON_LABEL_OPACITY:
             if isinstance(value, dict):
                 self.set_icon_label_opacity(str(value.get("cat_id") or ""), value)
+        elif action == ContextMenuBuilder.ACTION_SET_ICON_LABEL_SIDE:
+            if isinstance(value, dict):
+                self.set_icon_label_side(str(value.get("cat_id") or ""), value)
         elif action == ContextMenuBuilder.ACTION_SET_ICON_BORDER_COLOR:
             if isinstance(value, dict):
                 self.set_icon_border_color(str(value.get("cat_id") or ""), value)

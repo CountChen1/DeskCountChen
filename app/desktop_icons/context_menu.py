@@ -64,6 +64,8 @@ class ContextMenuBuilder:
     ACTION_RESET_ICON_IMAGE = "reset_icon_image"
     ACTION_SET_ICON_LABEL_COLOR = "set_icon_label_color"
     ACTION_SET_ICON_LABEL_OPACITY = "set_icon_label_opacity"
+    # 文字显示位置：上方 / 下方（横排）、左边 / 右边（竖排）
+    ACTION_SET_ICON_LABEL_SIDE = "set_icon_label_side"
     ACTION_SET_ICON_BORDER_COLOR = "set_icon_border_color"
     ACTION_SET_ICON_BORDERLESS = "set_icon_borderless"
     # 「边框大小」拉条：按比例换算好的边框宽高（0/0 = 默认）

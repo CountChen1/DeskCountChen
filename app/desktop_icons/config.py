@@ -20,6 +20,7 @@ from app.config import atomic_write_json, clamp_int, normalize_bool
 from app.desktop_icons import MODE_FREE, MODE_RING, MODE_ROW, MODES
 from app.desktop_icons.layout import (
     DEFAULT_AVAILABLE_RECT,
+    LABEL_SIDES,
     MAX_ICON_PX,
     MIN_ICON_PX,
     RING_DEFAULT_SCALE,
@@ -27,6 +28,7 @@ from app.desktop_icons.layout import (
     RING_SCALE_MIN,
     RING_SLOT_CAPACITY,
     icon_size,
+    normalize_label_side,
     next_free_position,
     assign_free_coords,
 )
@@ -264,8 +266,11 @@ class IconSlot:
     bg_opacity: int | None = None
     # 图标下方文字颜色（#RRGGBB）；None = 自动（按背景亮度取深 / 浅）。
     label_color: str | None = None
-    # 图标下方文字不透明度（0–100）；None = 100（完全不透明）。
+    # 图标文字不透明度（0–100）；None = 100（完全不透明）。
     label_opacity: int | None = None
+    # 文字显示位置：bottom / top / left / right；None = bottom（下方横排）。
+    # 上下是横排文字，左右是竖排文字（外框几何随之变化，见 layout.frame_size）。
+    label_side: str | None = None
     # 边框描边颜色（#RRGGBB）；None = 自动（玻璃白 / 跟随背景色）。
     border_color: str | None = None
     # 无边框模式：只隐藏边框描边，背景照常绘制。
@@ -298,6 +303,7 @@ class IconSlot:
             "bg_opacity": int(self.bg_opacity) if self.bg_opacity is not None else None,
             "label_color": self.label_color,
             "label_opacity": int(self.label_opacity) if self.label_opacity is not None else None,
+            "label_side": self.label_side,
             "border_color": self.border_color,
             "borderless": bool(self.borderless),
             "content_px": int(self.content_px) if self.content_px else None,
@@ -381,6 +387,11 @@ class IconSlot:
             bg_opacity=_opt_int(d.get("bg_opacity"), 0, 100),
             label_color=label_color,
             label_opacity=_opt_int(d.get("label_opacity"), 0, 100),
+            label_side=(
+                normalize_label_side(d.get("label_side"))
+                if str(d.get("label_side") or "").strip().casefold() in LABEL_SIDES
+                else None
+            ),
             border_color=border_color,
             borderless=normalize_bool(d.get("borderless"), False),
             content_px=_opt_int(d.get("content_px"), MIN_ICON_PX, MAX_ICON_PX),
@@ -854,6 +865,21 @@ class DesktopIconsConfig:
         for slot in targets:
             if slot is not None:
                 slot.label_opacity = value
+
+    def icon_label_side(self, cat_id: str) -> str:
+        """该图标的文字显示位置（bottom / top / left / right）；未设置 = bottom。"""
+        slot = self.slot_for(cat_id)
+        return normalize_label_side(getattr(slot, "label_side", "")) if slot is not None else "bottom"
+
+    def set_icon_label_side(self, cat_id: str, side: str,
+                            apply_all: bool = False) -> None:
+        """设置文字显示位置：上下横排、左右竖排。值原样存（无效值当默认）。"""
+        value = normalize_label_side(side)
+        targets = list(self.slots) if apply_all else [self.slot_for(cat_id)]
+        for slot in targets:
+            if slot is not None:
+                # 存 None 表示"跟随默认"，四边里只有 bottom 是默认值
+                slot.label_side = None if value == "bottom" else value
 
     def icon_border_color(self, cat_id: str) -> str | None:
         """该图标边框描边颜色；None = 自动（玻璃白 / 跟随背景色）。"""

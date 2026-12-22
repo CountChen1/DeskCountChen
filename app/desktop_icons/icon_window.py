@@ -60,6 +60,8 @@ RADIUS = 10.0
 # 桌面子窗口命中区域较窄，太窄会让用户"找不到缩放边框"。
 RESIZE_MARGIN_PX = 10
 ROTATION_HINT = "长按 Ctrl 键拖动图标可实现图标的旋转"
+# 拖放收纳：文件悬停在图标上时的加亮圈颜色（亮蓝，与白色悬停描边区分开）
+DROP_ACCENT_COLOR = "#4FB8FF"
 
 
 def resize_hint_text(px: int, h_px: int | None = None) -> str:
@@ -109,6 +111,8 @@ class IconWindow(QWidget):
     rotate_finished = Signal(str, float)
     # 操作提示：非空文本 + 全局坐标显示；空文本隐藏。
     operation_hint = Signal(str, QPoint)
+    # 用户把文件 / 快捷方式拖到这个图标上松手：``(cat_id, [本地路径...])``
+    files_dropped = Signal(str, object)
 
     def __init__(self, cat, icon_cache, px: int, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -160,6 +164,8 @@ class IconWindow(QWidget):
 
         # 缩放 / 旋转交互状态
         self._mode = "none"  # none / drag / resize / rotate
+        # 拖放收纳：文件拖到这个图标上方时整圈加亮，松手交给 controller 处理
+        self._drop_active = False
         self._resize_edge = ""
         self._hover_edge = ""                # 悬停中的缩放边框（高亮反馈）
         # 窗口式缩放：起始外框（全局逻辑坐标）+ 按下点在"未旋转边框坐标系"里的位置
@@ -176,6 +182,8 @@ class IconWindow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         # 必须在边框上悬停就能变箭头，否则用户不知道可以缩放。
         self.setMouseTracking(True)
+        # 拖放收纳：桌面 / 资源管理器把文件拖到分类图标上松手，直接收进该分类文件夹
+        self.setAcceptDrops(True)
         self.setToolTip(self.label)
         self.resize(self._w, self._h)
         # 嵌入桌面后由 overlay 注入（见 painting.py）：Qt 拒绝绘制时先恢复 exposed
@@ -594,6 +602,61 @@ class IconWindow(QWidget):
         cy = self._base_gy + self.height() / 2.0
         return math.degrees(math.atan2(global_pos.y() - cy, global_pos.x() - cx))
 
+    # -- 拖放收纳（文件 / 快捷方式拖到这个图标上松手 = 收进该分类文件夹） -------
+
+    @staticmethod
+    def _local_paths(mime) -> list[str]:
+        """从拖放数据里取本地路径（桌面/资源管理器拖过来的都是 file:// 列表）。"""
+        paths: list[str] = []
+        try:
+            if not mime or not mime.hasUrls():
+                return paths
+            for url in mime.urls():
+                path = url.toLocalFile() if url.isLocalFile() else ""
+                if path:
+                    paths.append(str(path))
+        except Exception:  # noqa: BLE001 - 拖放数据来自外部进程，别让它拖垮界面
+            return []
+        return paths
+
+    def _set_drop_active(self, active: bool) -> None:
+        active = bool(active)
+        if self._drop_active == active:
+            return
+        self._drop_active = active
+        self._refresh()
+
+    def dragEnterEvent(self, ev) -> None:  # noqa: N802
+        if not self._local_paths(ev.mimeData()):
+            ev.ignore()
+            return
+        self._set_drop_active(True)
+        # 只声明"复制"：真正的移动 / 生成快捷方式由 controller 自己做，
+        # 让系统再替我们移动一次会把源文件删掉（重复操作）
+        ev.setDropAction(Qt.DropAction.CopyAction)
+        ev.accept()
+
+    def dragMoveEvent(self, ev) -> None:  # noqa: N802
+        if not self._local_paths(ev.mimeData()):
+            ev.ignore()
+            return
+        ev.setDropAction(Qt.DropAction.CopyAction)
+        ev.accept()
+
+    def dragLeaveEvent(self, ev) -> None:  # noqa: N802
+        self._set_drop_active(False)
+        ev.accept()
+
+    def dropEvent(self, ev) -> None:  # noqa: N802
+        paths = self._local_paths(ev.mimeData())
+        self._set_drop_active(False)
+        if not paths:
+            ev.ignore()
+            return
+        ev.setDropAction(Qt.DropAction.CopyAction)
+        ev.accept()
+        self.files_dropped.emit(self.cat_id, paths)
+
     def mousePressEvent(self, ev) -> None:  # noqa: N802
         if ev.button() == Qt.MouseButton.LeftButton:
             self._pressed = True
@@ -892,6 +955,14 @@ class IconWindow(QWidget):
             painter.setPen(pen)
             # 描边路径向内缩半个线宽：否则一半线宽被窗口边界/遮罩切掉，线条残缺
             painter.drawPath(self._stroke_path(width / 2.0))
+
+        # 拖放收纳：文件悬停在这个图标上时整圈亮蓝，告诉用户"松手就收进这里"。
+        # 无边框模式也照画——这是临时反馈，不是常驻边框。
+        if self._drop_active:
+            accent = QPen(QColor(DROP_ACCENT_COLOR))
+            accent.setWidthF(HOVER_BORDER_WIDTH_PX + 1.5)
+            painter.setPen(accent)
+            painter.drawPath(self._stroke_path((HOVER_BORDER_WIDTH_PX + 1.5) / 2.0))
 
         icon_area, label_rect = self._content_rects()
         bg = self._background_color

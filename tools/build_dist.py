@@ -245,6 +245,24 @@ def smoke_check() -> None:
     log.info("冒烟通过：%s | %s", EXE_PATH.name, text.splitlines()[0])
 
 
+def copy_user_guide() -> None:
+    """把「使用说明.txt」放到 exe 同级（随整目录一起压缩分发）。
+
+    桌面版第一次运行会从托盘「使用说明」打开它；程序里也有内置文案兜底，
+    但随包带一份，用户解压后就能直接双击查看。
+    """
+    src = PROJECT_ROOT / "使用说明.txt"
+    if not src.is_file():
+        from app import user_guide
+
+        src.parent.mkdir(parents=True, exist_ok=True)
+        src.write_text(user_guide.guide_text(), encoding="utf-8-sig", newline="\r\n")
+        log.info("使用说明.txt 不存在，已按内置文案生成: %s", src)
+    dest = EXE_PATH.parent / "使用说明.txt"
+    shutil.copy2(src, dest)
+    log.info("已放入使用说明: %s", dest)
+
+
 def main(argv: list[str]) -> int:
     if not VENV_PYTHON.is_file():
         raise SystemExit(f"找不到 venv 解释器: {VENV_PYTHON}")
@@ -254,6 +272,7 @@ def main(argv: list[str]) -> int:
     clean_previous()  # 会清掉 build/，所以版本资源必须在其后重写
     write_version_file()
     run_pyinstaller()
+    copy_user_guide()
     if "--skip-smoke" not in argv:
         smoke_check()
     log.info("打包完成：%s", EXE_PATH.parent)

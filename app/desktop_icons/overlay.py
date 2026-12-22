@@ -72,6 +72,8 @@ class DesktopIconOverlay(QObject):
     category_rename_requested = Signal(str, str)
     category_delete_requested = Signal(str)
     category_add_requested = Signal(str)
+    # 拖放收纳：文件被拖到某个分类图标上松手 → 交给 controller 收进该分类文件夹
+    category_files_dropped = Signal(str, object)
 
     def __init__(self, controller, config: DesktopIconsConfig | None, icon_cache,
                  parent: QObject | None = None) -> None:
@@ -848,6 +850,8 @@ class DesktopIconOverlay(QObject):
             window.rotate_finished.connect(self._on_rotate_finished)
             window.operation_hint.connect(self._on_operation_hint)
             window.context_menu_requested.connect(self._on_context_menu)
+            # 拖放收纳：图标接住文件后转发给 controller
+            window.files_dropped.connect(self.category_files_dropped.emit)
             window.set_move_callback(self._on_drag_preview)
             window.set_geometry_callback(self._on_resize_preview)
             self._install_expose_recovery(window)

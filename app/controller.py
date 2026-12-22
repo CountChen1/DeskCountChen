@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import logging
 import shutil
+import sys
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QPoint, QRect, Qt, QTimer
@@ -42,7 +43,16 @@ from PySide6.QtWidgets import (
     QSystemTrayIcon,
 )
 
-from app import autostart, brand, category_ops, paths, shortcut_tips
+from app import (
+    autostart,
+    brand,
+    category_cleanup,
+    category_ops,
+    drop_intake,
+    paths,
+    shortcut_tips,
+    user_guide,
+)
 from app.config import AppConfig, CategoryConfig
 from app.desktop_icons import capacity as desktop_capacity
 from app.desktop_icons.icon_editor import MAX_SOURCE_PX, IconEditorDialog
@@ -51,7 +61,7 @@ from app.desktop_shortcuts import DesktopShortcutManager
 from app.folder_model import Entry, FolderModel
 from app.icon_provider import IconCache
 from app.panel_model import PanelModel
-from app.win32 import window_ops
+from app.win32 import input_watch, recycle, window_ops
 from app.windows import menus
 from app.windows.panel_window import PanelWindow
 from app.windows.settings_dialog import SettingsDialog
@@ -273,6 +283,11 @@ class AppController(QObject):
             )
         elif action == menus.TRAY_ACTION_AUTOSTART:
             self._toggle_autostart()
+        elif action == menus.TRAY_ACTION_HELP:
+            # 使用说明：用系统默认程序打开随包的 TXT（缺失时按内置文案补写）
+            ok, message = user_guide.open_guide()
+            if not ok:
+                QMessageBox.warning(None, brand.PRODUCT_NAME, message)
         elif action == menus.TRAY_ACTION_EXIT:
             self.app.quit()
         elif cat_id:
@@ -438,6 +453,7 @@ class AppController(QObject):
                 overlay.category_rename_requested.connect(self.rename_category_to)
                 overlay.category_delete_requested.connect(self.delete_category)
                 overlay.category_add_requested.connect(self.add_category_from_path)
+                overlay.category_files_dropped.connect(self.accept_dropped_files)
                 self.desktop_icons = overlay
                 logger.info("桌面图标层已装配：%d 个图标", overlay.icon_count())
             else:
@@ -698,28 +714,83 @@ class AppController(QObject):
             QMessageBox.information(None, brand.PRODUCT_NAME, note)
 
     def delete_category(self, cat_id: str) -> None:
-        """右键浮窗「删除当前图标」= 摘掉这个图标和边框（保留文件夹、不是隐藏）。"""
+        """删除桌面图标：看指向文件夹里装的是什么，再决定文件夹删不删。
+
+        用户口径（2026-12-22）：文件夹**清一色快捷方式或为空** → 整目录进回收站；
+        只要含一个非快捷方式（含子文件夹）→ 只摘图标，文件夹一个字节都不动，
+        并提示用户自己去看。与文件夹在哪个盘、哪个位置无关，只看内容；
+        盘符根 / 系统目录 / 用户主目录这种位置例外，直接拒绝整目录删除。
+        """
         cat = self.cfg.find(str(cat_id or ""))
         if cat is None:
             return
         if len(self.cfg.categories) <= 1:
             logger.warning("拒绝删除唯一分类（会没有桌面入口）: %s", cat.label)
             return
+
+        folder = category_ops.resolve_category_dir(cat.dir, paths.DATA_ROOT)
+        verdict, others = category_cleanup.classify_folder(folder)
+        blocked = category_cleanup.protected_reason(folder)
+        logger.info(
+            "删除图标前检查: label=%s dir=%s 结论=%s 其他内容=%s 禁区=%s",
+            cat.label, folder, verdict, others[:10], blocked or "无",
+        )
+
+        # ① 只摘图标、保留文件夹的三种情况
+        keep_folder = verdict in (category_cleanup.VERDICT_MIXED,
+                                  category_cleanup.VERDICT_UNKNOWN) or bool(blocked)
+        if keep_folder:
+            self._remove_category_entry(cat)
+            # 文件夹还在 → 记一笔，启动扫描不许再把它登记回图标
+            key = category_ops.folder_key(folder)
+            if key is not None:
+                self.cfg.mark_deleted_dir(str(key))
+            if verdict == category_cleanup.VERDICT_MIXED:
+                detail = "、".join(others[:5]) + ("…" if len(others) > 5 else "")
+                QMessageBox.information(
+                    None, brand.PRODUCT_NAME,
+                    f"{category_cleanup.MIXED_NOTICE}\n\n"
+                    f"（该文件夹里这些不是快捷方式：{detail}）\n\n"
+                    f"{category_cleanup.MIXED_NOTICE_FOOTNOTE}",
+                )
+            elif verdict == category_cleanup.VERDICT_UNKNOWN:
+                QMessageBox.warning(
+                    None, brand.PRODUCT_NAME,
+                    f"读不了这个文件夹（可能没有权限或磁盘暂时不在线）：\n{folder}\n\n"
+                    "本操作只删除了这个面板，文件夹没有动。",
+                )
+            else:
+                QMessageBox.warning(
+                    None, brand.PRODUCT_NAME,
+                    f"{blocked}\n\n为避免误删系统内容，本操作只删除了这个面板，"
+                    "文件夹没有动。",
+                )
+            return
+
+        # ② 全是快捷方式 / 空目录 → 整目录进回收站
+        ok, reason = recycle.recycle(folder)
+        if not ok:
+            logger.warning("分类文件夹移入回收站失败: %s (%s)", folder, reason)
+            QMessageBox.warning(
+                None, brand.PRODUCT_NAME,
+                f"这个文件夹没能移入回收站（{reason}）：\n{folder}\n\n"
+                "图标已保留，你可以先手动关掉占用它的程序再删一次。",
+            )
+            return
+        self._remove_category_entry(cat)
+        key = category_ops.folder_key(folder)
+        if key is not None:
+            self.cfg.clear_deleted_dir(str(key))
+        logger.info("删除图标并已把文件夹移入回收站: label=%s dir=%s", cat.label, folder)
+
+    def _remove_category_entry(self, cat) -> None:
+        """把分类从桌面图标层与配置里摘掉（不动磁盘）。"""
         if self.panel is not None and self.active_cat_id == cat.id:
             self.close_panel()
         fm = self.folder_models.pop(cat.id, None)
         if fm is not None:
             fm.stop_watch()
-        gone_dir = cat.dir
         self.cfg.remove_category(cat.id)
-        # 记住这个目录已被用户删除：文件夹留在磁盘上，但启动扫描不许再把它
-        # 自动登记成图标（否则"删掉的图标重启后又回来"，用户实测过）
-        key = category_ops.folder_key(
-            category_ops.resolve_category_dir(gone_dir, paths.DATA_ROOT)
-        )
-        if key is not None:
-            self.cfg.mark_deleted_dir(str(key))
-        logger.info("删除图标（文件夹保留）: label=%s dir=%s", cat.label, gone_dir)
         self._after_categories_changed()
 
     def add_category_from_path(self, path: str) -> None:
@@ -751,6 +822,63 @@ class AppController(QObject):
             logger.info("撤销删除记录（文件夹被重新加回）: %s", folder)
         logger.info("新增图标指向路径: %s (%s)", folder, cat.id)
         self._after_categories_changed()
+
+    def accept_dropped_files(self, cat_id: str, paths) -> None:
+        """文件被拖到桌面分类图标上松手：收进这个分类指向的文件夹。
+
+        快捷方式（.lnk/.url）→ 移进去（按住 Ctrl 复制）；其它文件 → 在该文件夹
+        里建一个指向它的快捷方式（按住 Shift 才搬原件）。详情见
+        :mod:`app.drop_intake`。
+        """
+        cat = self.cfg.find(str(cat_id or ""))
+        if cat is None:
+            logger.warning("拖放收纳失败：分类已不存在 %s", cat_id)
+            return
+        items = [str(p) for p in (paths or []) if str(p or "").strip()]
+        if not items:
+            return
+        folder = category_ops.resolve_category_dir(cat.dir, paths.DATA_ROOT)
+        if not folder.is_dir():
+            QMessageBox.warning(
+                None, brand.PRODUCT_NAME,
+                f"这个分类指向的文件夹不存在，没法收纳：\n{folder}\n\n"
+                "可以右键图标改指向，或先把这个文件夹建回来。",
+            )
+            return
+
+        try:
+            ctrl_down = bool(input_watch.control_key_down())
+            shift_down = bool(input_watch.shift_key_down())
+        except Exception:  # noqa: BLE001 - 拿不到修饰键就按默认语义走
+            ctrl_down = shift_down = False
+
+        guard = {Path(sys.executable).resolve()} if getattr(sys, "frozen", False) else set()
+        result = drop_intake.intake(
+            folder,
+            items,
+            copy_mode=ctrl_down,
+            move_original=shift_down,
+            app_paths=guard,
+        )
+        logger.info(
+            "拖放收纳: 分类=%s 文件夹=%s Ctrl=%s Shift=%s 结果=%s",
+            cat.label, folder, ctrl_down, shift_down, result.summary(),
+        )
+
+        if result.changed:
+            # 这个文件夹以前被"删除图标"记过黑名单的话，同步清掉，
+            # 否则用户下次重启会看到它没被登记（放进去的东西看着丢了）
+            key = category_ops.folder_key(folder)
+            if key is not None and self.cfg.clear_deleted_dir(str(key)):
+                logger.info("拖放收纳后撤销删除记录: %s", folder)
+            self.refresh_category(cat.id)
+
+        if result.failed:
+            detail = "\n".join(f"· {p.name}：{why}" for p, why in result.failed[:8])
+            QMessageBox.warning(
+                None, brand.PRODUCT_NAME,
+                f"有 {len(result.failed)} 个没能收进去：\n\n{detail}",
+            )
 
     def _hide_category(self, cat: CategoryConfig) -> None:
         """隐藏分类 = 删除启动器 .lnk（分类与面板仍可从托盘访问）。"""

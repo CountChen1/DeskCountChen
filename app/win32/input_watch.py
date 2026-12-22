@@ -46,6 +46,7 @@ __all__ = [
     "is_foreground",
     "left_button_down",
     "control_key_down",
+    "shift_key_down",
 ]
 
 
@@ -60,6 +61,16 @@ def control_key_down() -> bool:
         state = int(consts._GetAsyncKeyState(consts.VK_CONTROL))
     except Exception as exc:  # noqa: BLE001 - 本模块约定不抛异常
         logger.warning("GetAsyncKeyState(VK_CONTROL) 失败: %s", exc)
+        return False
+    return bool(state & 0x8000)
+
+
+def shift_key_down() -> bool:
+    """Shift 当前是否按下（拖放收纳时用它区分"生成快捷方式"与"搬原件"）。"""
+    try:
+        state = int(consts._GetAsyncKeyState(consts.VK_SHIFT))
+    except Exception as exc:  # noqa: BLE001 - 本模块约定不抛异常
+        logger.warning("GetAsyncKeyState(VK_SHIFT) 失败: %s", exc)
         return False
     return bool(state & 0x8000)
 

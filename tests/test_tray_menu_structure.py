@@ -132,10 +132,20 @@ class TrayMenuStructureTests(unittest.TestCase):
         menu, hits, menus = _build()
         self.addCleanup(menu.deleteLater)
         labels = _texts(menu)
-        for keep in ("新建图标指向路径…", "打开数据目录", "开机自启动", "退出"):
+        for keep in ("新建图标指向路径…", "打开数据目录", "开机自启动", "使用说明", "退出"):
             self.assertIn(keep, labels, f"托盘全局项被误删: {keep} / {labels}")
         next(a for a in menu.actions() if a.text() == "退出").trigger()
         self.assertEqual(hits, [(menus.TRAY_ACTION_EXIT, None)])
+
+    def test_help_entry_sits_right_above_exit(self) -> None:
+        """「使用说明」放最下面、退出之上（用户口径）。"""
+        menu, hits, menus = _build()
+        self.addCleanup(menu.deleteLater)
+        labels = _texts(menu)
+        self.assertEqual(labels[-1], "退出")
+        self.assertEqual(labels[-2], "使用说明")
+        next(a for a in menu.actions() if a.text() == "使用说明").trigger()
+        self.assertIn((menus.TRAY_ACTION_HELP, None), hits)
 
 
 class _FakeCfg:

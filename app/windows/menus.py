@@ -45,6 +45,7 @@ TRAY_ACTION_NEW_CATEGORY = "new_category"      # 旧口径：只输名字、建�
 TRAY_ACTION_OPEN_DATA_DIR = "open_data_dir"
 TRAY_ACTION_OPEN_LAUNCHERS = "open_launchers"
 TRAY_ACTION_ABOUT = "about"
+TRAY_ACTION_HELP = "help"                      # 打开随包「使用说明.txt」
 TRAY_ACTION_AUTOSTART = "autostart"            # 开机自启动（登录 Windows 后自动运行）开关
 TRAY_ACTION_EXIT = "exit"
 
@@ -60,6 +61,7 @@ __all__ = [
     "TRAY_ACTION_OPEN_DATA_DIR",
     "TRAY_ACTION_OPEN_LAUNCHERS",
     "TRAY_ACTION_ABOUT",
+    "TRAY_ACTION_HELP",
     "TRAY_ACTION_AUTOSTART",
     "TRAY_ACTION_EXIT",
     "OPEN_PANEL_MENU_TITLE",
@@ -156,5 +158,7 @@ def build_tray_menu(parent, dispatch: Dispatch,
     autostart_action.triggered.connect(
         lambda _checked=False: dispatch(TRAY_ACTION_AUTOSTART, None)
     )
+    # 使用说明：打开随包 TXT（第一次用的人照着做就能跑起来）；放最下面、退出之上
+    menu.addAction("使用说明", lambda: dispatch(TRAY_ACTION_HELP, None))
     menu.addAction("退出", lambda: dispatch(TRAY_ACTION_EXIT, None))
     return menu

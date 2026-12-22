@@ -1386,26 +1386,24 @@ class DesktopIconOverlay(QObject):
         apply_all = bool(payload.get("apply_all"))
         if not cat_id and not apply_all:
             return
-        centers = self._placement_centers()
         if apply_all:
-            for slot in self.config.slots:
-                target = str(getattr(slot, "cat_id", "") or "")
-                if not target:
-                    continue
-                self.config.set_icon_label_side(target, side)
-                slot.offset_x, slot.offset_y = 0, 0
-                slot.has_offset = False
-            self._schedule_save()
-            self.apply_layout()
-            self._restore_icon_centers(centers)
+            def mutate_all() -> None:
+                for slot in self.config.slots:
+                    target = str(getattr(slot, "cat_id", "") or "")
+                    if not target:
+                        continue
+                    self.config.set_icon_label_side(target, side)
+                    slot.offset_x, slot.offset_y = 0, 0
+                    slot.has_offset = False
+
+            self._resize_keeping_icon_centers(mutate_all)
             return
         if self.config.slot_for(cat_id) is None:
             return
         self._resize_preview.pop(cat_id, None)
-        self._change_icon_geometry(
-            cat_id, lambda: self.config.set_icon_label_side(cat_id, side)
+        self._resize_keeping_icon_centers(
+            lambda: self.config.set_icon_label_side(cat_id, side)
         )
-        self._restore_icon_centers(centers)
 
     def _placement_centers(self) -> dict[str, tuple[float, float]]:
         """当前每个图标的外框中心（图片就居中在外框里，等于图片中心）。"""
@@ -1414,41 +1412,52 @@ class DesktopIconOverlay(QObject):
             for cid, placed in self._placements.items()
         }
 
-    def _restore_icon_centers(self, centers: dict[str, tuple[float, float]]) -> None:
-        """外框尺寸变过之后，把每个图标按旧的中心点回补，图片原地不动。
+    def _resize_keeping_icon_centers(self, mutate) -> None:
+        """改外框尺寸（换文字方向等），但让图片本身停在原地，且**只重排一次**。
 
-        改文字显示方向会让外框一边多出 / 少掉一条文字带，图片在框里居中，框的
-        左上角不动时图片就会整体偏半个文字带。这里按中心差额回写坐标（自由布局
-        写 x/y，条状布局写单图标偏移），邻居的位置不受影响。
+        先把新尺寸算出来（``LayoutEngine.compute`` 是纯函数，不动窗口），按"旧中心
+        减新半宽 / 半高"写好目标坐标，最后才 ``apply_layout``。绝不能先重排一次再
+        回补——那一下会把中间状态画到屏幕上，用户看到的就是"图标抖一下又弹回去"。
+
+        自由布局写绝对坐标 x/y；横条 / 竖条先算基准位、再写每个图标相对基准位的
+        偏移（其余图标钉在原地，邻居不跟着跑）。
         """
-        deltas: dict[str, tuple[int, int]] = {}
-        for cid, (cx, cy) in centers.items():
-            placed = self._placements.get(cid)
-            if placed is None:
-                continue
-            dx = int(round(cx - (placed.x + placed.w / 2.0)))
-            dy = int(round(cy - (placed.y + placed.h / 2.0)))
-            if dx or dy:
-                deltas[cid] = (dx, dy)
-        if not deltas:
-            return
+        centers = self._placement_centers()
+        before = {cid: (p.x, p.y) for cid, p in self._placements.items()}
+        mutate()
         free = self.config.mode == MODE_FREE
-        for cid, (dx, dy) in deltas.items():
-            slot = self.config.slot_for(cid)
-            placed = self._placements.get(cid)
-            if slot is None or placed is None:
+        try:
+            if free:
+                # 只要宽高，位置随后按中心覆盖；compute 不改窗口，量尺寸没有副作用
+                measured = LayoutEngine.compute(
+                    self.config, self._categories, self._screens(), self._stable_bands()
+                )
+            else:
+                measured = LayoutEngine.compute_base(
+                    self.config, self._categories, self._screens(), self._stable_bands()
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("按图片中心回补位置失败: %s", exc)
+            measured = []
+        for placed in measured:
+            slot = self.config.slot_for(placed.cat_id)
+            if slot is None:
+                continue
+            if placed.cat_id in centers:
+                cx, cy = centers[placed.cat_id]
+                target = (int(round(cx - placed.w / 2.0)),
+                          int(round(cy - placed.h / 2.0)))
+            elif placed.cat_id in before:
+                target = before[placed.cat_id]
+            else:
                 continue
             if free:
-                # 自由布局：x/y 就是外框左上角，直接写成"目标位置"。
-                # 不能只加增量——原来靠网格补位的图标 has_pos 还是 False，
-                # 一旦改成 True 就会丢掉网格那点底偏移（图会整体蹦一下）。
-                slot.x = int(placed.x) + dx
-                slot.y = int(placed.y) + dy
+                slot.x, slot.y = target
                 slot.has_pos = True
             else:
-                slot.offset_x = int(getattr(slot, "offset_x", 0) or 0) + dx
-                slot.offset_y = int(getattr(slot, "offset_y", 0) or 0) + dy
-                slot.has_offset = bool(slot.offset_x or slot.offset_y)
+                dx, dy = target[0] - placed.x, target[1] - placed.y
+                slot.offset_x, slot.offset_y = dx, dy
+                slot.has_offset = bool(dx or dy)
         self._schedule_save()
         self.apply_layout()
 

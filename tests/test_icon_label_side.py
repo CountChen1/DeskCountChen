@@ -360,6 +360,22 @@ class OverlaySideTests(unittest.TestCase):
             self.assertLessEqual(abs(placed.x + placed.w / 2.0 - cx), 1, f"{cid}: 横向挪走了")
             self.assertLessEqual(abs(placed.y + placed.h / 2.0 - cy), 1, f"{cid}: 纵向挪走了")
 
+    def test_switch_relayouts_only_once(self) -> None:
+        """换方向只能重排一次：先重排再回补会把中间态画出来，就是"抖一下"。"""
+        overlay, _cfg = self._overlay()
+        calls: list[int] = []
+        original = overlay.apply_layout
+
+        def counting() -> None:
+            calls.append(1)
+            original()
+
+        overlay.apply_layout = counting
+        overlay.set_icon_label_side("cat_a", {"side": "left"})
+        self.assertEqual(len(calls), 1, f"换方向重排了 {len(calls)} 次，会抖动")
+        overlay.set_icon_label_side("", {"side": "top", "apply_all": True})
+        self.assertEqual(len(calls), 2, "应用至全局也只能再重排一次")
+
     def test_dispatch_routes_the_menu_action(self) -> None:
         from app.desktop_icons.context_menu import ContextMenuBuilder
 

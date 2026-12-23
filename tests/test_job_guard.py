@@ -33,6 +33,11 @@ class DescribeTests(unittest.TestCase):
         """父进程名能取到（测试进程的父进程是 python/终端，非空即可）。"""
         self.assertTrue(job_guard.process_name(job_guard.parent_pid()))
 
+    def test_snapshot_fallback_reads_own_name(self) -> None:
+        """快照退路要能拿到进程名（高权限进程 OpenProcess 会被拒，走的就是它）。"""
+        own = job_guard._name_via_snapshot(os.getpid())
+        self.assertTrue(own.lower().endswith(".exe"), own)
+
 
 class JobFlagTests(unittest.TestCase):
     def test_kill_on_job_close_reads_flag(self) -> None:

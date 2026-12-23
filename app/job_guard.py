@@ -128,6 +128,49 @@ def parent_pid() -> int:
         return 0
 
 
+class _PROCESSENTRY32(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
+        ("th32ModuleID", wintypes.DWORD),
+        ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD),
+        ("pcPriClassBase", ctypes.c_long),
+        ("dwFlags", wintypes.DWORD),
+        ("szExeFile", ctypes.c_wchar * MAX_PARENT_NAME),
+    ]
+
+
+def _name_via_snapshot(pid: int) -> str:
+    """用 Toolhelp 快照取进程名：不需要 OpenProcess 权限。
+
+    为什么留着这条退路：WmiPrvSE、服务宿主这类进程用普通权限 OpenProcess 会被
+    拒绝（ACCESS_DENIED），而快照枚举任何进程都能拿到 exe 名。
+    """
+    k32 = _k32()
+    snapshot = k32.CreateToolhelp32Snapshot(0x00000002, 0)  # TH32CS_SNAPPROCESS
+    if snapshot in (None, ctypes.c_void_p(-1).value):
+        return ""
+    try:
+        entry = _PROCESSENTRY32()
+        entry.dwSize = ctypes.sizeof(entry)
+        ok = k32.Process32FirstW(snapshot, ctypes.byref(entry))
+        while ok:
+            if int(entry.th32ProcessID) == int(pid):
+                return str(entry.szExeFile)
+            ok = k32.Process32NextW(snapshot, ctypes.byref(entry))
+        return ""
+    except Exception:  # noqa: BLE001
+        return ""
+    finally:
+        try:
+            k32.CloseHandle(snapshot)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def process_name(pid: int) -> str:
     """拿进程名（拿不到返回空串，绝不抛）。"""
     if not pid:
@@ -135,21 +178,20 @@ def process_name(pid: int) -> str:
     handle = None
     try:
         handle = _k32().OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
-        if not handle:
-            return ""
-        buf = ctypes.create_unicode_buffer(MAX_PARENT_NAME)
-        size = wintypes.DWORD(len(buf))
-        if not _k32().QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
-            return ""
-        return os.path.basename(buf.value)
+        if handle:
+            buf = ctypes.create_unicode_buffer(MAX_PARENT_NAME)
+            size = wintypes.DWORD(len(buf))
+            if _k32().QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                return os.path.basename(buf.value)
     except Exception:  # noqa: BLE001
-        return ""
+        pass
     finally:
         if handle:
             try:
                 _k32().CloseHandle(handle)
             except Exception:  # noqa: BLE001
                 pass
+    return _name_via_snapshot(pid)
 
 
 def describe() -> dict:

@@ -33,7 +33,7 @@ from logging.handlers import RotatingFileHandler
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from app import brand, paths, single_instance
+from app import brand, job_guard, paths, single_instance
 from app.config import DRAG_THRESHOLD_PX, AppConfig
 from app.i18n import install_qt_translator
 from app.win32 import window_ops
@@ -140,6 +140,24 @@ def main(argv: list[str]) -> int:
         print("基础设施就绪")
         return 0
 
+    # 先把"我是被谁拉起来的、有没有被别的程序的作业对象绑死"写进日志：
+    # 以后再出现"关掉某个软件我也跟着没了"，日志能直接给出答案（见 job_guard）。
+    ctx = job_guard.describe()
+    logger.info(
+        "启动环境：父进程=%s(pid=%s)；在作业对象里=%s；kill-on-close=%s；可脱离=%s",
+        ctx["parent_name"] or "未知", ctx["parent_pid"] or "未知",
+        ctx["in_job"], ctx["kill_on_job_close"], ctx["breakaway_allowed"],
+    )
+    if ctx["kill_on_job_close"] and not console and not job_guard.escape_disabled():
+        # 被别的程序的作业绑住 = 那个程序一退出，我们必被强杀、连日志都留不下。
+        # 这里换成独立进程重开一份（等本进程放开单实例互斥量后再起），然后自己退出。
+        if job_guard.relaunch_detached(sys.executable if getattr(sys, "frozen", False) else sys.argv[0]):
+            logger.warning(
+                "检测到本进程被 %s 的作业对象绑定（kill-on-close），已改为独立进程重新启动",
+                ctx["parent_name"] or "未知程序",
+            )
+            return 0
+
     window_ops.set_app_user_model_id(brand.APP_USER_MODEL_ID)
 
     app = QApplication(argv)
@@ -192,6 +210,8 @@ def main(argv: list[str]) -> int:
         controller.open_panel_for_dir(open_dir, cursor.x(), cursor.y())
 
     ret = app.exec()
+    # 明确留一条"正常退出"的记录：日志里只有"启动完成"却没有任何退出行 = 被外部强杀
+    logger.info("%s 正常退出：返回码 %s", brand.PRODUCT_NAME, ret)
     server.stop()
     controller.shutdown()
     return ret

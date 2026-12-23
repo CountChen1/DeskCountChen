@@ -134,5 +134,49 @@ class FrameSliderMappingTests(unittest.TestCase):
         self.assertTrue(hits[-1][1]["apply_all"])
 
 
+class ApplyAllFrameKeepsPositionsTests(unittest.TestCase):
+    """「应用至全局」改边框大小时，不许把用户摆好的图标重新排队（曾把两个图标对调）。"""
+
+    def _overlay(self):
+        from tests.test_desktop_icon_personalization import _make_overlay
+        from app.desktop_icons import MODE_ROW
+
+        overlay, cfg, _cats = _make_overlay(MODE_ROW, "cat_a", "cat_b", "cat_c")
+        self.addCleanup(overlay.stop)
+        return overlay, cfg
+
+    def test_apply_all_frame_does_not_resort_icons(self) -> None:
+        overlay, cfg = self._overlay()
+        # 用户手动把前两个图标拖成"对调"的样子：靠的就是单图标偏移
+        cfg.slot_for("cat_a").offset_x = 150
+        cfg.slot_for("cat_b").offset_x = -150
+        cfg.slot_for("cat_a").has_offset = True
+        cfg.slot_for("cat_b").has_offset = True
+        overlay.apply_layout()
+        before = {cid: (p.x + p.w / 2.0, p.y + p.h / 2.0)
+                  for cid, p in overlay._placements.items()}
+        old_h = next(iter(overlay._placements.values())).h
+        overlay.set_icon_frame("cat_a", {"width": 100, "height": 100, "apply_all": True})
+        new_h = next(iter(overlay._placements.values())).h
+        # 横条贴着屏幕底部，外框长高后整条会被顶上去半个增高量，这是几何必然
+        slack_y = (new_h - old_h) / 2.0 + 1
+        for cid, (cx, cy) in before.items():
+            placed = overlay._placements[cid]
+            self.assertLessEqual(abs(placed.x + placed.w / 2.0 - cx), 1,
+                                 f"{cid}: 应用至全局后图标横向跳位了（对调）")
+            self.assertLessEqual(abs(placed.y + placed.h / 2.0 - cy), slack_y,
+                                 f"{cid}: 应用至全局后图标纵向跳位了")
+        self.assertNotEqual(cfg.slot_for("cat_a").offset_x, 0,
+                            "用户摆位用的偏移不能被清掉")
+
+    def test_apply_all_frame_really_changes_every_frame(self) -> None:
+        overlay, _cfg = self._overlay()
+        overlay.set_icon_frame("cat_a", {"width": 100, "height": 100, "apply_all": True})
+        for placed in overlay._placements.values():
+            # 外框 = 图标区 + 两侧边距（+ 文字行），图标区应当是 100
+            self.assertEqual(placed.w - 2 * ICON_PADDING_PX, 100)
+            self.assertEqual(placed.h - 2 * ICON_PADDING_PX - DEFAULT_FONT_PX - 10, 100)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -973,15 +973,17 @@ class DesktopIconOverlay(QObject):
         if not cat_id and not apply_all:
             return
         if apply_all:
-            for slot in self.config.slots:
-                target = str(getattr(slot, "cat_id", "") or "")
-                if not target:
-                    continue
-                self.config.set_icon_style(target, size_px=int(width), h_px=int(height))
-                slot.offset_x, slot.offset_y = 0, 0
-                slot.has_offset = False
-            self._schedule_save()
-            self.apply_layout()
+            def mutate_all() -> None:
+                for slot in self.config.slots:
+                    target = str(getattr(slot, "cat_id", "") or "")
+                    if not target:
+                        continue
+                    self.config.set_icon_style(target, size_px=int(width), h_px=int(height))
+
+            # 千万别顺手清 offset：条状布局里用户是靠 offset 把图标摆到想要的位置的，
+            # 一清就按槽位顺序重新排，摆过位的两个图标会当场"对调"（用户实测反馈）。
+            # 这里逐个按当前中心回补，尺寸变了但每个图标还是站在自己原来的地方。
+            self._resize_keeping_icon_centers(mutate_all)
             return
         if self.config.slot_for(cat_id) is None:
             return
@@ -1393,9 +1395,8 @@ class DesktopIconOverlay(QObject):
                     if not target:
                         continue
                     self.config.set_icon_label_side(target, side)
-                    slot.offset_x, slot.offset_y = 0, 0
-                    slot.has_offset = False
 
+            # 同样不清 offset：条状布局里偏移就是用户摆的位置，清了会按槽位重新排队
             self._resize_keeping_icon_centers(mutate_all)
             return
         if self.config.slot_for(cat_id) is None:

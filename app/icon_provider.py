@@ -32,8 +32,16 @@ import os
 from collections import OrderedDict
 from pathlib import Path
 
-from PySide6.QtCore import QFileInfo, QSize, Qt
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtCore import QFileInfo, QRect, QSize, Qt
+from PySide6.QtGui import (
+    QColor,
+    QImage,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+)
 from PySide6.QtWidgets import QFileIconProvider
 
 from app.win32 import shell_resolve
@@ -69,6 +77,86 @@ def normalize_pixmap_dpr(pixmap: QPixmap) -> QPixmap:
     image = pixmap.toImage()
     image.setDevicePixelRatio(1.0)
     return QPixmap.fromImage(image)
+
+
+ICON_ALPHA_THRESHOLD = 8   # alpha 低于这个值当"透明边"（8/255 已能避开羽化噪点）
+ICON_INK_RATIO = 0.92      # 图案占图标盒子的比例（留一圈呼吸位，各图标都一样）
+
+
+def content_rect(image) -> QRect | None:
+    """图片里真正"有内容"的矩形（按 alpha 扫出的外接框），全透明返回 None。"""
+    if image is None or image.isNull():
+        return None
+    img = image if image.format() == QImage.Format.Format_ARGB32 else image.convertToFormat(
+        QImage.Format.Format_ARGB32
+    )
+    width, height = img.width(), img.height()
+    stride = img.bytesPerLine()
+    buf = img.constBits()
+    left, top, right, bottom = width, height, -1, -1
+    for y in range(height):
+        row = y * stride
+        for x in range(width):
+            if buf[row + x * 4 + 3] > ICON_ALPHA_THRESHOLD:
+                if x < left:
+                    left = x
+                if x > right:
+                    right = x
+                if y < top:
+                    top = y
+                bottom = y
+    if right < 0 or bottom < 0:
+        return None
+    return QRect(left, top, right - left + 1, bottom - top + 1)
+
+
+def normalize_icon_image(image, px: int):
+    """把"图上真正的图案"裁掉透明边、补成正方形，再缩到 ``px`` 见方。
+
+    为什么必须做（2026-12-23 用户反馈）：分类图标都是 384×384 的方图，但每张图
+    自带的透明留白不一样（实测图案只占 77%~91%）。统一按"整张方图"缩放上屏，
+    留白多的就显得小、留白少的就显得大——用户看到的就是"有的偏大、有的偏小，
+    但同类大小一致"。这里先按 alpha 裁到图案本身，再补成正方形（宽高比照旧、
+    不拉伸），最后按 ``ICON_INK_RATIO`` 顶满盒子，让每个图标的图案都一样大。
+
+    Args:
+        image: 源图（任意尺寸）。
+        px: 目标边长（真实像素）。
+
+    Returns:
+        ``px × px`` 的 QImage；源图无内容时返回 None（调用方走回退）。
+    """
+    if image is None or image.isNull() or px <= 0:
+        return None
+    box = content_rect(image)
+    if box is None:
+        return None
+    crop = image.copy(box)
+    side = max(crop.width(), crop.height())
+    square = QImage(side, side, QImage.Format.Format_ARGB32_Premultiplied)
+    square.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(square)
+    try:
+        painter.drawImage((side - crop.width()) // 2, (side - crop.height()) // 2, crop)
+    finally:
+        painter.end()
+    px = int(px)
+    inner = max(1, int(round(px * ICON_INK_RATIO)))
+    scaled = square.scaled(
+        inner, inner,
+        Qt.AspectRatioMode.KeepAspectRatio,
+        Qt.TransformationMode.SmoothTransformation,
+    )
+    canvas = QImage(px, px, QImage.Format.Format_ARGB32_Premultiplied)
+    canvas.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(canvas)
+    try:
+        painter.drawImage(
+            (px - scaled.width()) // 2, (px - scaled.height()) // 2, scaled
+        )
+    finally:
+        painter.end()
+    return canvas
 
 
 class IconCache:
@@ -350,6 +438,15 @@ class IconCache:
             if cached is not None:
                 self._cache.move_to_end(key)
                 return cached
+            # 优先自己读图：要按 alpha 裁掉透明留白，让每张图的"图案"一样大
+            try:
+                loaded = QImage(str(image))
+                if not loaded.isNull():
+                    normalized = normalize_icon_image(loaded, px)
+                    if normalized is not None:
+                        return self._cache_put(key, QPixmap.fromImage(normalized))
+            except Exception as exc:  # noqa: BLE001
+                logger.info("按内容裁切分类图标失败 %s: %s", image, exc)
             try:
                 from PySide6.QtGui import QIcon
 
@@ -400,5 +497,9 @@ class IconCache:
         p.setPen(QPen(QColor(255, 255, 255, 110), max(1.0, s * 0.03)))
         p.drawLine(int(s * 0.24), int(s * 0.52), int(s * 0.76), int(s * 0.52))
         p.end()
+        # 和自定义图走同一套"按图案取齐"：手绘箱体只占 72%，不归一化会比别人小一圈
+        normalized = normalize_icon_image(pm.toImage(), px)
+        if normalized is not None:
+            pm = QPixmap.fromImage(normalized)
         self._default_cache[px] = pm
         return pm

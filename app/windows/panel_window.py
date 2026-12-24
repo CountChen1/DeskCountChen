@@ -634,6 +634,12 @@ class PanelWindow(QWidget):
             self.close()
             return
         self._closing = True
+        # 从这一刻起别再启动条目：窗口马上要消失，用户在淡出里再点一下
+        # 就等于"在正被销毁的视图的事件处理里回调 Shell"（2026-12-24 原生崩溃）
+        try:
+            self.grid.launches_enabled = False
+        except Exception:  # noqa: BLE001 - 极端情况下 grid 已销毁，不影响关闭
+            pass
         self._watch.stop()
         self._fade_anim.stop()
         if self._fade > 0.05:

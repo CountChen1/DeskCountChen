@@ -272,6 +272,9 @@ class PanelGrid(QListView):
         self._jiggle_timer.setInterval(JIGGLE_INTERVAL_MS)
         self._jiggle_timer.timeout.connect(self._jiggle_tick)
         self._last_launch = ("", 0.0)
+        # 面板淡出 / 关闭途中一律不再启动条目：那时窗口正在被销毁，
+        # 还在它的事件处理里回调 Shell 是原生崩溃的经典入口（见 panel_window.close_with_reason）
+        self.launches_enabled = True
         self._suppress_change = False
         self._structure_timer = QTimer(self)
         self._structure_timer.setSingleShot(True)
@@ -542,6 +545,9 @@ class PanelGrid(QListView):
 
     def _on_clicked(self, index: QModelIndex) -> None:
         """QListView 确认的完整单击才启动；编辑态与拖拽残留不启动。"""
+        if not self.launches_enabled:
+            # 面板已在淡出/关闭途中：这时再启动条目就是"点了一个正在消失的窗口"
+            return
         if self.edit_mode or self._suppress_release or not index.isValid():
             return
         if self.panel_model is None:
@@ -553,6 +559,8 @@ class PanelGrid(QListView):
 
     def _maybe_launch(self, entry: Entry) -> None:
         """单击启动（防双击连发两次）。"""
+        if not self.launches_enabled:
+            return
         now = time.monotonic()
         if entry.name == self._last_launch[0] and (now - self._last_launch[1]) < LAUNCH_DEDUP_SECONDS:
             return

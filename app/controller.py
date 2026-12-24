@@ -70,6 +70,9 @@ logger = logging.getLogger(__name__)
 
 ORDER_SAVE_DEBOUNCE_MS = 200
 SAVE_DEBOUNCE_MS = 400
+# 关掉的面板延时销毁：必须晚于"它自己的事件处理 + 排队的 Shell 调用"结束，
+# 否则会在 QListView 的事件栈里把视图删掉（Qt6Widgets 访问冲突，2026-12-24）
+PANEL_DISPOSE_DELAY_MS = 1500
 
 # 「应用到全部分类」唯一的字段白名单（v1.5）。
 # 刻意不含 label / image / icon_px：它们是"身份/图标"，各分类必须保持独立；
@@ -589,7 +592,7 @@ class AppController(QObject):
         except (RuntimeError, TypeError):
             pass
         pw.close()
-        pw.deleteLater()
+        self._retire_panel(pw)
         if cat_id:
             fm = self.folder_models.get(cat_id)
             if fm is not None:
@@ -615,7 +618,31 @@ class AppController(QObject):
                 fm.stop_watch()
         pw = self.sender()
         if pw is not None:
-            pw.deleteLater()
+            self._retire_panel(pw)
+
+    def _retire_panel(self, pw) -> None:
+        """把关闭的面板先藏起来，等事件处理彻底结束后再真正销毁。
+
+        为什么不能当场 ``deleteLater()``（2026-12-24 定位到 Qt6Widgets 崩溃）：
+        面板的关闭常常发生在**它自己的视图事件处理链里**（点条目 → 启动 → 外部点击
+        判定 → 关窗），ShellExecute 这类调用还会顺带把消息队列抽一遍，于是排队的
+        ``deleteLater`` 当场执行、QListView 在 ``mouseReleaseEvent`` 里被删掉，
+        返回后继续访问已释放的对象 → 访问冲突（错误模块 Qt6Widgets，偏移落在
+        ``QAbstractItemView::mouseReleaseEvent`` 一带）。改成延时销毁后，销毁时机
+        一定在事件栈之外。
+        """
+        try:
+            pw.hide()
+        except RuntimeError:
+            return
+
+        def _dispose() -> None:
+            try:
+                pw.deleteLater()
+            except RuntimeError:  # noqa: BLE001 - 已被别的路径销毁
+                pass
+
+        QTimer.singleShot(PANEL_DISPOSE_DELAY_MS, _dispose)
 
     def _folder_model(self, cat: CategoryConfig) -> FolderModel:
         fm = self.folder_models.get(cat.id)
@@ -1078,17 +1105,37 @@ class AppController(QObject):
 
     def _launch_entry(self, entry: Entry) -> None:
         """启动条目：交给系统 Shell；失效快捷方式 → Windows 原生错误框。
-        不预检、不提示、不灰显、不隐藏。"""
+        不预检、不提示、不灰显、不隐藏。
+
+        **Shell 调用必须离开鼠标事件处理链**（2026-12-24）：``ShellExecute`` 走的
+        是 COM，在"输入同步调用"里发起外壳调用会抛 ``RPC_E_CANTCALLOUT_ININPUTSYNCCALL``
+        （0x8001010d，crash.log 里累计了一大把），而且它会把消息队列抽一遍 —— 那一下
+        就可能把"刚关掉、正等着销毁"的面板当场删掉，回到视图的
+        ``mouseReleaseEvent`` 就是访问冲突。所以这里只记日志，真正的打开放到
+        下一轮事件循环。
+        """
+        path = str(getattr(entry, "path", "") or "")
         try:
-            logger.info("启动条目: %s → %s", getattr(entry, "name", "?"), entry.path)
+            logger.info("启动条目: %s → %s", getattr(entry, "name", "?"), path)
         except Exception:  # noqa: BLE001
             pass
-        window_ops.shell_open(entry.path)
+        if not path:
+            return
+        QTimer.singleShot(0, lambda target=path: self._do_launch(target))
+
+    def _do_launch(self, path: str) -> None:
+        """真正执行 Shell 打开（在下一轮事件循环里，已脱离鼠标事件处理）。"""
+        try:
+            window_ops.shell_open(path)
+        except Exception as exc:  # noqa: BLE001 - 启动失败只记日志，不拖垮进程
+            logger.warning("启动条目失败 %s: %s", path, exc)
 
     def _on_open_folder(self, cat_id: str) -> None:
         cat = self.cfg.find(cat_id)
         if cat is not None:
-            window_ops.shell_open(cat.dir_path(paths.DATA_ROOT))
+            # 同样离开鼠标事件处理链（Shell 调用 + 它会抽消息队列）
+            target = str(cat.dir_path(paths.DATA_ROOT))
+            QTimer.singleShot(0, lambda p=target: self._do_launch(p))
 
     def _on_panel_resized(self, cat_id: str, w: int, h: int) -> None:
         cat = self.cfg.find(cat_id)

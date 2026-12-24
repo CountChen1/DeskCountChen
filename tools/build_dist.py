@@ -85,18 +85,23 @@ def git_commit() -> str:
     return commit
 
 
-def write_build_info() -> None:
-    """生成 app/build_info.py（gitignored），供 app.brand 读取构建指纹。"""
+def write_build_info(public: bool = False) -> None:
+    """生成 app/build_info.py（gitignored），供 app.brand 读取构建指纹。
+
+    ``public=True``（``--public``）会额外写 ``PUBLIC_RELEASE = True``，
+    用于关掉只在本地排查用的退出诊断（app/exit_diag.py），避免把本机路径与
+    事件日志收集逻辑随公开发布版带出去。
+    """
     commit = git_commit()
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
-    BUILD_INFO_MODULE.write_text(
+    body = (
         '"""构建指纹 —— 由 tools/build_dist.py 生成，请勿手改/提交。"""\n\n'
         f'BUILD_COMMIT = "{commit}"\n'
-        f'BUILD_TIME = "{stamp}"\n',
-        encoding="utf-8",
-        newline="",
+        f'BUILD_TIME = "{stamp}"\n'
+        f'PUBLIC_RELEASE = {bool(public)}\n'
     )
-    log.info("构建指纹：%s @ %s", commit, stamp)
+    BUILD_INFO_MODULE.write_text(body, encoding="utf-8", newline="")
+    log.info("构建指纹：%s @ %s（公开版=%s）", commit, stamp, public)
 
 
 def version_tuple(version: str) -> tuple[int, int, int, int]:
@@ -267,7 +272,7 @@ def main(argv: list[str]) -> int:
     if not VENV_PYTHON.is_file():
         raise SystemExit(f"找不到 venv 解释器: {VENV_PYTHON}")
     ensure_pyinstaller()
-    write_build_info()
+    write_build_info(public="--public" in argv)
     ensure_icon()
     clean_previous()  # 会清掉 build/，所以版本资源必须在其后重写
     write_version_file()

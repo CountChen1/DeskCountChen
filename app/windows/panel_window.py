@@ -195,6 +195,9 @@ class PanelWindow(QWidget):
         # 定时器完全可能被压到 300ms 之后才执行 → 打开手势造成的那次失活在检查时
         # 看起来"已经过了宽限"→ 面板一闪而过。这正是 P0-1 的同一场景。
         self._deactivate_at: float = 0.0
+        # 钉住：面板设置对话框在改尺寸时，用户要一边看面板一边调，
+        # 这期间面板绝不能被"失焦/点外面"关掉（见 pin_open）。
+        self._pinned: bool = False
         self._last_blur_ms: float = 0.0
         self._final_geom = QRect()
         self._anim_start_geom = QRect()
@@ -312,6 +315,71 @@ class PanelWindow(QWidget):
     def set_model(self, panel_model: PanelModel) -> None:
         """绑定面板数据模型。"""
         self.grid.set_model(panel_model)
+
+    # -- 设置期间的"钉住"与实时外观 -------------------------------------------
+
+    def pin_open(self, pinned: bool = True) -> None:
+        """钉住面板：设置对话框打开期间，不因失焦 / 点外面被关掉。
+
+        解除时重新给一次开场宽限：对话框关闭往往伴随一次失活事件，不重置
+        ``_shown_at`` 就会被判成"用户走开了"，面板在设置一关时立刻消失。
+        """
+        self._pinned = bool(pinned)
+        if self._pinned:
+            self._deactivate_at = 0.0
+            self._watch.stop()          # 连外点检测也停：调尺寸时点哪都不该关
+            return
+        if self.isVisible():
+            self._shown_at = time.monotonic()
+            self._deactivate_at = 0.0
+            self._watch.start()
+
+    @property
+    def pinned(self) -> bool:
+        return self._pinned
+
+    def refresh_title(self) -> None:
+        """按 cat.label 重刷标题（设置里改了分类名时用）。"""
+        if not self.grid.edit_mode:
+            self._title.setText(self.cat.label)
+
+    def apply_appearance(self) -> None:
+        """把 ``cat`` 上的外观当场刷到面板（设置对话框实时预览用）。
+
+        覆盖：圆角（连带布局内边距）、背景色、透明度、材质、文字颜色。
+        材质切换需要重截底图——那是唯一会闪一下的操作，其余都是纯重绘。
+        """
+        was_blur = self.has_blur
+        need_backdrop = bool(was_blur) != self._use_blur()
+        m = 6 if self.cat.radius > 0 else 2
+        layout = self.layout()
+        if layout is not None:
+            layout.setContentsMargins(m + 6, m + 4, m + 6, m + 4)
+            layout.invalidate()
+        self._apply_text_colors()
+        if need_backdrop:
+            self._refresh_backdrop_live()
+        self.update()
+
+    def _refresh_backdrop_live(self) -> None:
+        """可见状态下重截底图：先藏一帧再截，否则会把面板自己拍进背景。
+
+        只在材质（模糊 ↔ 纯色）或透明度跨过 0 时发生，属于低频操作。
+        """
+        if not self._use_blur():
+            self._backdrop = None
+            self.update()
+            return
+        was_visible = self.isVisible()
+        if was_visible:
+            self.hide()
+        try:
+            self.refresh_backdrop()
+        finally:
+            if was_visible:
+                self.show()
+                self.raise_()
+                self.activateWindow()
 
     def place_near(self, icon_rect: QRect) -> None:
         """贴合图标弹出：右侧优先，放不下翻左侧，clamp 到该屏可用区。"""
@@ -716,6 +784,8 @@ class PanelWindow(QWidget):
 
         if not self.isVisible():
             return
+        if self._pinned:
+            return          # 设置对话框开着：面板是给人看的，不许自己关
         if self._deactivate_at <= 0.0:      # 从未收到过失活事件：没什么可判的
             return
         elapsed_ms = (self._deactivate_at - self._shown_at) * 1000.0

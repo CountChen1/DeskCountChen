@@ -3,8 +3,10 @@
 覆盖：
 1. 按钮存在，而且就在「打开此文件夹」左边、同一行；
 2. 点击只发 ``settings_requested``，不顺手打开文件夹；
-3. 控制器收到信号后：先关面板，稍后调 ``apply_settings``（面板设置对话框），
-   **不是** ``open_icon_settings``（那是右键图标的图标设置）。
+3. 控制器收到信号后：**不关面板**，稍后调 ``apply_settings``（面板设置对话框），
+   **不是** ``open_icon_settings``（那是右键图标的图标设置）；
+4. 面板钉住/实时预览：``pin_open`` 期间失焦不关；``apply_appearance`` 立刻改圆角内边距；
+5. 对话框：深色配色、控件改动触发 preview_handler、取消由控制器还原。
 """
 
 from __future__ import annotations
@@ -32,7 +34,7 @@ def pump(seconds: float) -> None:
 
 
 class ControllerPanelSettingsTests(unittest.TestCase):
-    """点面板设置 → 关面板 + 打开该分类设置浮窗。"""
+    """点面板设置 → 面板不动 + 打开该分类的面板设置对话框。"""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -77,22 +79,19 @@ class ControllerPanelSettingsTests(unittest.TestCase):
         controller._save_timer.stop()  # noqa: SLF001
         controller.deleteLater()
 
-    def test_closes_panel_then_opens_panel_settings_dialog(self) -> None:
-        """按钮要开的是「面板设置」（SettingsDialog），不是图标设置浮窗。"""
+    def test_button_does_not_close_panel_and_opens_dialog(self) -> None:
         controller = self._controller()
+        pump(0.1)   # 启动期自身的收尾动作先跑完，再看点击的行为
         called: list[str] = []
-        closed: list[bool] = []
         with mock.patch.object(controller, "apply_settings", side_effect=called.append), \
                 mock.patch.object(controller, "open_icon_settings") as icon_settings, \
-                mock.patch.object(controller, "close_panel",
-                                  side_effect=lambda: closed.append(True)):
+                mock.patch.object(controller, "close_panel") as closed:
             controller._on_panel_settings_requested("cat_study")  # noqa: SLF001
-            self.assertEqual(closed, [True], "点面板设置应当先关掉抽屉面板")
-            self.assertEqual(called, [], "关面板后要等一小会儿再弹设置，不能同步弹")
+            self.assertEqual(called, [], "要等一小会儿再弹，别在点击的事件栈里开模态框")
             pump(0.25)
         self.assertEqual(called, ["cat_study"])
         icon_settings.assert_not_called()
-        self.assertEqual(closed, [True], "只关一次面板")
+        closed.assert_not_called()      # 关键：面板必须留着，否则没法"看着面板调"
 
     def test_empty_cat_id_is_ignored(self) -> None:
         controller = self._controller()
@@ -102,6 +101,115 @@ class ControllerPanelSettingsTests(unittest.TestCase):
             pump(0.2)
         opened.assert_not_called()
         closed.assert_not_called()
+
+
+class PanelPinTests(unittest.TestCase):
+    """设置期间的钉住 + 实时外观：面板不许自己关，改动立刻生效。"""
+
+    def setUp(self) -> None:
+        qt_app()
+
+    def _panel(self, **kwargs):
+        from tests.test_panel_appearance import StubIcons, make_cat
+        from app.windows.panel_window import PanelWindow
+
+        cat = make_cat(**kwargs)
+        pw = PanelWindow(cat, 48, StubIcons())
+        self.addCleanup(pw.deleteLater)
+        return pw, cat
+
+    def test_pin_blocks_deactivate_close(self) -> None:
+        pw, _cat = self._panel()
+        pw.show()
+        pump(0.05)
+        pw.pin_open(True)
+        self.assertTrue(pw.pinned)
+        pw._deactivate_at = time.monotonic() - 5.0  # 制造一次"早已过期"的失活
+        pw._check_deactivate()  # noqa: SLF001
+        self.assertTrue(pw.isVisible(), "钉住期间不许因失焦关闭")
+        pw.close_with_reason("deactivate")   # 显式关闭仍然要能关
+        pump(0.3)
+        self.assertFalse(pw.isVisible())
+
+    def test_unpin_restarts_grace(self) -> None:
+        pw, _cat = self._panel()
+        pw.show()
+        pump(0.05)
+        pw.pin_open(True)
+        pw.pin_open(False)
+        self.assertFalse(pw.pinned)
+        # 解除后重新给了开场宽限：残留的旧失活戳被清掉
+        self.assertEqual(pw._deactivate_at, 0.0)  # noqa: SLF001
+
+    def test_apply_appearance_updates_radius_margins(self) -> None:
+        pw, cat = self._panel()
+        cat.radius = 0
+        pw.apply_appearance()
+        margins_no_radius = pw.layout().contentsMargins()
+        cat.radius = 18
+        pw.apply_appearance()
+        margins_radius = pw.layout().contentsMargins()
+        self.assertNotEqual(margins_no_radius.left(), margins_radius.left(),
+                            "圆角变化必须改布局内边距（否则内容会顶到圆角外）")
+
+    def test_apply_appearance_updates_background(self) -> None:
+        pw, cat = self._panel()
+        cat.material = "solid"
+        cat.opacity = 0
+        pw.apply_appearance()
+        self.assertFalse(pw.has_blur, "透明度 0 / 纯色时不该有模糊底图")
+
+
+class SettingsDialogThemeTests(unittest.TestCase):
+    """对话框配色与图标设置对齐 + 实时预览回调。"""
+
+    def setUp(self) -> None:
+        qt_app()
+
+    def _dialog(self):
+        from app.windows.settings_dialog import SettingsDialog
+        from tests.test_panel_appearance import make_cat
+
+        dlg = SettingsDialog(make_cat())
+        self.addCleanup(dlg.deleteLater)
+        return dlg
+
+    def test_dark_stylesheet_applied(self) -> None:
+        dlg = self._dialog()
+        qss = dlg.styleSheet()
+        self.assertIn("#22262E", qss, "背景色要跟图标设置浮窗一致")
+        self.assertIn("#6265FF", qss, "强调色要跟图标设置浮窗一致")
+        self.assertNotIn("#888", qss)
+
+    def test_changes_trigger_preview(self) -> None:
+        dlg = self._dialog()
+        seen: list[tuple[int, int]] = []
+        dlg.preview_handler = lambda cat: seen.append((cat.panel_w, cat.panel_h))
+        dlg.sp_panel_w.setValue(dlg.sp_panel_w.value() + 20)
+        dlg.sp_panel_h.setValue(dlg.sp_panel_h.value() + 20)
+        self.assertEqual(len(seen), 2, "每次改尺寸都要推一次预览")
+        self.assertEqual(seen[-1][1], dlg.sp_panel_h.value())
+
+    def test_no_handler_is_silent(self) -> None:
+        dlg = self._dialog()
+        before = dlg.cat.panel_w
+        dlg.sp_panel_w.setValue(before + 30)   # 没注入回调：不该抛，也不写 cat
+        self.assertEqual(dlg.cat.panel_w, before)
+
+    def test_cancel_restore_helper(self) -> None:
+        from app.controller import _appearance_snapshot, _restore_appearance
+        from tests.test_panel_appearance import make_cat
+
+        cat = make_cat()
+        cat.bg_color = "#123456"
+        snap = _appearance_snapshot(cat)
+        cat.panel_w = 999
+        cat.bg_color = "#FFFFFF"
+        cat.radius = 0
+        _restore_appearance(cat, snap)
+        self.assertEqual(cat.panel_w, snap["panel_w"])
+        self.assertEqual(cat.bg_color, "#123456")
+        self.assertEqual(cat.radius, snap["radius"])
 
 
 if __name__ == "__main__":

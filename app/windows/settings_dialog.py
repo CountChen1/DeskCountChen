@@ -56,6 +56,63 @@ IMAGE_FILTER = "图片 (*.png *.ico *.jpg *.jpeg *.bmp *.gif)"
 APPLY_ALL_FEEDBACK_MS = 2000     # 按钮文案"已应用到 N 个分类"的停留时长
 INVALID_FILENAME_CHARS = '\\/:*?"<>|'
 
+#: 配色跟"图标设置"浮窗对齐（深色 #22262E + 淡描边 + #6265FF 强调色），
+#: 免得同一套设置里两个窗口一深一浅像两个软件。
+_DIALOG_QSS = """
+QDialog { background: #22262E; }
+QLabel { color: #EDF1F7; font-size: 12px; }
+QLabel#hint { color: rgba(237,241,247,0.55); font-size: 11px; }
+QLineEdit, QSpinBox, QComboBox {
+    background: rgba(0,0,0,0.28);
+    border: 1px solid rgba(255,255,255,0.18);
+    border-radius: 7px;
+    padding: 4px 8px;
+    color: #FFFFFF;
+    font-size: 12px;
+    selection-background-color: #6265FF;
+}
+QLineEdit:focus, QSpinBox:focus, QComboBox:focus { border: 1px solid #6265FF; }
+QSpinBox::up-button, QSpinBox::down-button {
+    width: 15px;
+    background: rgba(255,255,255,0.10);
+    border: none;
+}
+QSpinBox::up-button:hover, QSpinBox::down-button:hover {
+    background: rgba(255,255,255,0.22);
+}
+QComboBox QAbstractItemView {
+    background: #22262E;
+    color: #EDF1F7;
+    border: 1px solid rgba(255,255,255,0.18);
+    selection-background-color: #6265FF;
+}
+QPushButton {
+    background: rgba(255,255,255,0.06);
+    border: 1px solid rgba(255,255,255,0.14);
+    border-radius: 7px;
+    padding: 5px 10px;
+    color: #EDF1F7;
+    font-size: 12px;
+}
+QPushButton:hover { background: rgba(255,255,255,0.16); }
+QPushButton:pressed { background: rgba(255,255,255,0.24); }
+QPushButton:disabled { color: rgba(237,241,247,0.35); }
+QSlider::groove:horizontal {
+    height: 6px;
+    background: rgba(255,255,255,0.14);
+    border-radius: 3px;
+}
+QSlider::sub-page:horizontal { background: #6265FF; border-radius: 3px; }
+QSlider::handle:horizontal {
+    width: 14px;
+    height: 14px;
+    margin: -5px 0;
+    border-radius: 7px;
+    background: #A5A7FF;
+}
+QSlider::handle:horizontal:hover { background: #FFFFFF; }
+"""
+
 
 class SettingsDialog(QDialog):
     """单分类皮肤设置。OK 后直接写回 cat（sanitize 保证约束）。"""
@@ -75,9 +132,13 @@ class SettingsDialog(QDialog):
         # 由 AppController 注入（controller.apply_to_all_categories 的包装）；
         # 未注入时按钮禁用（对话框单独使用/单测场景）。
         self.apply_all_handler = None
+        # 实时预览回调：Callable[[CategoryConfig], None]。面板正开着时由控制器注入，
+        # 每改一个控件就把最新外观刷到那个面板上（用户要"看着面板调"）。
+        self.preview_handler = None
         self._apply_all_default_text = "应用到全部分类"
         self.setWindowTitle(f"面板设置 - {cat.label}")
-        self.setMinimumWidth(360)
+        self.setMinimumWidth(380)
+        self.setStyleSheet(_DIALOG_QSS)
         self._build_ui()
 
     # -- UI ----------------------------------------------------------------
@@ -190,9 +251,11 @@ class SettingsDialog(QDialog):
         self._apply_all_timer.setInterval(APPLY_ALL_FEEDBACK_MS)
         self._apply_all_timer.timeout.connect(self._reset_apply_all_text)
 
-        self.lb_apply_hint = QLabel("面板外观改动在重新打开面板后生效。")
+        self.lb_apply_hint = QLabel(
+            "改动会实时反映到已打开的面板上；点「确定」才写进配置（取消＝还原）。"
+        )
+        self.lb_apply_hint.setObjectName("hint")
         self.lb_apply_hint.setWordWrap(True)
-        self.lb_apply_hint.setStyleSheet("color: #888;")
 
         layout = QVBoxLayout(self)
         layout.addLayout(form)
@@ -200,6 +263,14 @@ class SettingsDialog(QDialog):
         layout.addWidget(self.btn_apply_all)
         layout.addWidget(self.lb_apply_hint)
         layout.addWidget(buttons)
+
+        # 实时预览：这些控件一变就把最新外观推给面板（见 _emit_preview）
+        self.sp_panel_w.valueChanged.connect(self._emit_preview)
+        self.sp_panel_h.valueChanged.connect(self._emit_preview)
+        self.sp_radius.valueChanged.connect(self._emit_preview)
+        self.sl_opacity.valueChanged.connect(self._emit_preview)
+        self.cmb_position.currentIndexChanged.connect(self._emit_preview)
+        self.cmb_material.currentIndexChanged.connect(self._emit_preview)
 
     def _update_color_button(self) -> None:
         self.btn_color.setStyleSheet(
@@ -220,6 +291,24 @@ class SettingsDialog(QDialog):
         if color.isValid():
             self._bg_color = color.name().upper()
             self._update_color_button()
+            self._emit_preview()
+
+    # -- 实时预览 --------------------------------------------------------------
+
+    def _emit_preview(self) -> None:
+        """把界面值落到 cat 并交给控制器刷到正在打开的面板上。
+
+        没有面板/没注入回调时静默跳过（对话框单独用、托盘里改的时候仍是
+        「确定后才生效」的老行为）。
+        """
+        handler = self.preview_handler
+        if handler is None:
+            return
+        self._collect_into_cat()
+        try:
+            handler(self.cat)
+        except Exception as exc:  # noqa: BLE001 - 预览失败不能让对话框崩
+            logger.warning("面板实时预览失败: %s", exc)
 
     # -- 收集 ----------------------------------------------------------------
 

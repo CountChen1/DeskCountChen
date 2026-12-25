@@ -33,7 +33,7 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QPoint, QRect, Qt, QTimer
-from PySide6.QtGui import QCursor, QIcon, QImage
+from PySide6.QtGui import QCursor, QGuiApplication, QIcon, QImage
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -73,6 +73,32 @@ SAVE_DEBOUNCE_MS = 400
 # 关掉的面板延时销毁：必须晚于"它自己的事件处理 + 排队的 Shell 调用"结束，
 # 否则会在 QListView 的事件栈里把视图删掉（Qt6Widgets 访问冲突，2026-12-24）
 PANEL_DISPOSE_DELAY_MS = 1500
+
+# 设置对话框与抽屉面板之间留的空隙（避开面板，别盖住它）
+DIALOG_GAP_PX = 16
+
+# 实时预览要能回滚的字段：对话框里改了什么，取消时就得还原什么
+_APPEARANCE_FIELDS = (
+    "label",
+    "icon_px",
+    "panel_w",
+    "panel_h",
+    "radius",
+    "bg_color",
+    "opacity",
+    "position_mode",
+    "material",
+)
+
+
+def _appearance_snapshot(cat: CategoryConfig) -> dict:
+    """记下外观现值：对话框取消时用来还原（预览已经把 cat 改脏了）。"""
+    return {name: getattr(cat, name) for name in _APPEARANCE_FIELDS}
+
+
+def _restore_appearance(cat: CategoryConfig, snapshot: dict) -> None:
+    for name, value in snapshot.items():
+        setattr(cat, name, value)
 
 # 「应用到全部分类」唯一的字段白名单（v1.5）。
 # 刻意不含 label / image / icon_px：它们是"身份/图标"，各分类必须保持独立；
@@ -953,7 +979,11 @@ class AppController(QObject):
         self.apply_settings(cat.id)
 
     def apply_settings(self, cat_id: str) -> None:
-        """打开单分类皮肤设置；OK 后复制图标图片、重建 ICO 与桌面快捷方式。"""
+        """打开单分类皮肤设置；OK 后复制图标图片、重建 ICO 与桌面快捷方式。
+
+        若该分类的抽屉面板正开着：**不关面板**，把对话框摆到面板旁边，
+        并把每次改动实时刷到面板上（一边看一边调）；点「取消」还原原样。
+        """
         cat = self.cfg.find(cat_id)
         if cat is None:
             return
@@ -961,8 +991,26 @@ class AppController(QObject):
         dlg.open_folder_requested.connect(lambda cid: self._on_open_folder(cid))
         # 「应用到全部分类」：对话框先把界面值写回 cat，再回调这里复制到其余分类
         dlg.apply_all_handler = self._apply_all_from_dialog
-        code = dlg.exec_()
+
+        panel = self.panel if (self.panel is not None
+                               and self.active_cat_id == cat.id) else None
+        snapshot = _appearance_snapshot(cat)
+        if panel is not None:
+            # 面板是 WindowStaysOnTopHint 的 Tool 窗口：对话框不跟着置顶会被压住
+            dlg.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+            dlg.preview_handler = lambda _c: self._preview_panel_appearance(panel)
+            panel.pin_open(True)     # 调尺寸期间不许被"点外面/失焦"关掉
+            dlg.adjustSize()
+            self._place_dialog_beside(dlg, panel)
+        try:
+            code = dlg.exec_()
+        finally:
+            if panel is not None:
+                panel.pin_open(False)
         if code != SettingsDialog.DialogCode.Accepted:
+            if panel is not None:
+                _restore_appearance(cat, snapshot)
+                self._preview_panel_appearance(panel)      # 取消 → 面板回原样
             return
 
         if dlg.image_source:
@@ -980,8 +1028,53 @@ class AppController(QObject):
         cat.sanitize()
         # 皮肤变化 → ICO 重建 + .lnk 重建（Windows 图标缓存需要文件重建才刷新）
         self._after_categories_changed()
-        if self.panel is not None and self.active_cat_id == cat_id:
-            self.close_panel()
+        if panel is not None:
+            # 面板已经在实时预览里改成新样子：留着它，顺手把标题改成新名字
+            panel.refresh_title()
+            panel.apply_appearance()
+
+    def _preview_panel_appearance(self, panel) -> None:
+        """把 cat 上最新的外观刷到正开着的面板（设置对话框实时预览）。"""
+        cat = panel.cat
+        screen = (QGuiApplication.screenAt(panel.frameGeometry().center())
+                  or QGuiApplication.primaryScreen())
+        w, h = int(cat.panel_w), int(cat.panel_h)
+        if screen is not None:
+            area = screen.availableGeometry()
+            w = max(1, min(w, area.width()))
+            h = max(1, min(h, area.height()))
+            x = min(max(area.left(), panel.x()), max(area.left(), area.right() - w))
+            y = min(max(area.top(), panel.y()), max(area.top(), area.bottom() - h))
+            if (panel.x(), panel.y(), panel.width(), panel.height()) != (x, y, w, h):
+                panel.setGeometry(x, y, w, h)
+        elif (panel.width(), panel.height()) != (w, h):
+            panel.resize(w, h)
+        panel.apply_appearance()
+
+    def _place_dialog_beside(self, dlg, panel) -> None:
+        """把设置对话框摆在抽屉面板**旁边**（优先右侧，放不下翻左侧），尽量不重叠。"""
+        pf = panel.frameGeometry()
+        screen = (QGuiApplication.screenAt(pf.center())
+                  or QGuiApplication.primaryScreen())
+        area = screen.availableGeometry() if screen is not None else pf
+        size = dlg.sizeHint()
+        w = max(size.width(), dlg.minimumWidth())
+        h = max(size.height(), 200)
+        gap = DIALOG_GAP_PX
+
+        x = pf.right() + gap
+        if x + w > area.right():
+            x = pf.left() - gap - w          # 右边放不下 → 摆左边
+        if x < area.left():
+            # 左右都放不下（面板几乎占满屏宽）→ 摆下方，再不行压到上方
+            x = min(max(area.left(), pf.left()), max(area.left(), area.right() - w))
+            y = pf.bottom() + gap
+            if y + h > area.bottom():
+                y = max(area.top(), pf.top() - gap - h)
+            dlg.move(int(x), int(y))
+            return
+        y = min(max(area.top(), pf.top()), max(area.top(), area.bottom() - h))
+        dlg.move(int(x), int(y))
 
     # -- 桌面图标右键浮窗：自定义图标图片 --------------------------------------
 
@@ -1139,17 +1232,16 @@ class AppController(QObject):
             QTimer.singleShot(0, lambda p=target: self._do_launch(p))
 
     def _on_panel_settings_requested(self, cat_id: str) -> None:
-        """面板右下角「面板设置」：关掉抽屉，再弹出该分类的**面板设置对话框**。
+        """面板右下角「面板设置」：**不关面板**，直接在旁边弹出面板设置对话框。
 
-        跟托盘「面板设置 ▸」同一个入口（面板宽高 / 圆角 / 背景 / 透明度 / 弹出位置 /
-        材质），不是图标那套设置浮窗。先关抽屉再弹：对话框是模态的，留着置顶面板
-        会把它压在下面。
+        面板留着才是这个按钮的意义：用户要一边看面板一边把宽高/圆角/材质调到
+        自己想要的样子。钉住面板 + 实时预览都在 :meth:`apply_settings` 里做。
         """
         cid = str(cat_id or "")
         if not cid:
             return
         logger.info("面板设置被点击: %s", cid)
-        self.close_panel()
+        # 离开点击事件栈再开模态框（在面板的 mouseRelease 处理里 exec 会嵌套事件循环）
         QTimer.singleShot(60, lambda c=cid: self.apply_settings(c))
 
     def _on_panel_resized(self, cat_id: str, w: int, h: int) -> None:

@@ -98,6 +98,8 @@ RECAPTURE_DEBOUNCE_MS = 150   # 几何变化后重新截屏的去抖
 REASON_DEACTIVATE = "deactivate"
 REASON_ESC = "esc"
 REASON_PROGRAMMATIC = "programmatic"
+# 外点检测的原因值（与 panel_watch 里保持一致；钉住时这类关闭要被忽略）
+REASON_CLICK_OUTSIDE = "click-outside"
 
 # QWidget 的"尺寸自由"上限（Qt 用法：把 min/max 都设成它 = 解除固定尺寸）
 GRID_FLEX_MAX = 16777215
@@ -180,6 +182,9 @@ class PanelWindow(QWidget):
 
         # -- 背景（毛玻璃底图 / 淡入系数） ---------------------------------
         self._backdrop: QPixmap | None = None
+        # 最近一次成功截到的底图：切回毛玻璃时直接复用，免得 hide/show 再截一次。
+        # （hide/show 会重新武装"点外面关闭"的轮询，还必然闪一下，能免则免）
+        self._backdrop_cache: QPixmap | None = None
         self._backdrop_dirty: bool = True
         self._fade: float = 1.0             # 背景 alpha 系数 0..1（禁用窗口透明度）
         self._fade_pending: bool = False    # prepare_show 之后、animate_show 之前
@@ -362,12 +367,18 @@ class PanelWindow(QWidget):
         self.update()
 
     def _refresh_backdrop_live(self) -> None:
-        """可见状态下重截底图：先藏一帧再截，否则会把面板自己拍进背景。
+        """可见状态下重截底图：优先复用上次截到的图，实在没有再藏一帧重截。
 
-        只在材质（模糊 ↔ 纯色）或透明度跨过 0 时发生，属于低频操作。
+        只有"面板本来就是纯色打开的、第一次切毛玻璃"才会走 hide/show 那条路。
+        复用缓存几乎没有代价：面板位置没变，缓存就是它身后那块桌面。
         """
         if not self._use_blur():
             self._backdrop = None
+            self.update()
+            return
+        cache = self._backdrop_cache
+        if cache is not None and not cache.isNull():
+            self._backdrop = cache
             self.update()
             return
         was_visible = self.isVisible()
@@ -576,6 +587,8 @@ class PanelWindow(QWidget):
             logger.warning("模糊底图生成失败，回退纯色绘制: %s", exc)
             backdrop = None
         self._backdrop = backdrop
+        if backdrop is not None:
+            self._backdrop_cache = backdrop
         self._last_blur_ms = (time.perf_counter() - start) * 1000.0
         logger.info("面板模糊底图: %s（%.2f ms）",
                     "成功" if backdrop is not None else "失败→纯色回退",
@@ -703,7 +716,14 @@ class PanelWindow(QWidget):
         """带原因关闭：淡出 80ms 后真正 ``close()``（已关闭则幂等返回）。
 
         原因会写进 ``closeEvent`` 的日志，便于区分"点外面关的"和"Esc 关的"。
+
+        钉住期间（改成面板设置对话开着时）**只有显式关闭**（Esc / 程序自己调）
+        能关：外点、失焦这两类"自动关闭"一律忽略。否则调设置时点一下对话框
+        就算"点外面"，面板会当场消失。
         """
+        if self._pinned and reason in (REASON_DEACTIVATE, REASON_CLICK_OUTSIDE):
+            logger.debug("面板已钉住：忽略自动关闭（%s）", reason)
+            return
         if self._closing:
             return
         if not self.close_reason:
@@ -835,7 +855,11 @@ class PanelWindow(QWidget):
         # 但点不到”的假死。showWithoutActivating 的图标层不会被激活或抢焦点。
         self.raise_()
         # 兜底轮询：从此刻开始计时 300ms 宽限期
-        self._watch.start()
+        # ⚠️ 钉住期间（面板设置开着）绝不能重启：设置窗口重截底图时会 hide→show，
+        # 一旦这里重新 start，那一次 show 就把"点外面关闭"重新武装起来，用户在
+        # 设置对话框里点一下 = 点外面 → 面板当场消失（实测就是这个）。
+        if not self._pinned:
+            self._watch.start()
 
     def hideEvent(self, event) -> None:  # noqa: N802
         self._watch.stop()          # 定时器绝不能泄漏

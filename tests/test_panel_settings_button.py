@@ -127,7 +127,8 @@ class PanelPinTests(unittest.TestCase):
         pw._deactivate_at = time.monotonic() - 5.0  # 制造一次"早已过期"的失活
         pw._check_deactivate()  # noqa: SLF001
         self.assertTrue(pw.isVisible(), "钉住期间不许因失焦关闭")
-        pw.close_with_reason("deactivate")   # 显式关闭仍然要能关
+        pw.pin_open(False)
+        pw.close_with_reason("programmatic")   # 解除后显式关闭仍然要能关
         pump(0.3)
         self.assertFalse(pw.isVisible())
 
@@ -158,6 +159,51 @@ class PanelPinTests(unittest.TestCase):
         cat.opacity = 0
         pw.apply_appearance()
         self.assertFalse(pw.has_blur, "透明度 0 / 纯色时不该有模糊底图")
+
+    def test_pinned_ignores_auto_close_but_not_esc(self) -> None:
+        """钉住时外点/失焦不算数，但 Esc / 程序自己关仍然要能关。"""
+        pw, _cat = self._panel()
+        pw.show()
+        pump(0.05)
+        pw.pin_open(True)
+        pw.close_with_reason("click-outside")
+        pw.close_with_reason("deactivate")
+        pump(0.3)
+        self.assertTrue(pw.isVisible(), "钉住期间外点/失焦不许关面板")
+        self.assertEqual(pw.close_reason, "")
+        pw.close_with_reason("esc")
+        pump(0.3)
+        self.assertFalse(pw.isVisible(), "显式关闭（Esc）必须仍然生效")
+
+    def test_show_while_pinned_does_not_rearm_outside_watch(self) -> None:
+        """hide→show（重截底图用）不能把外点检测重新武装，否则设置里点一下面板就没了。"""
+        pw, _cat = self._panel()
+        pw.show()
+        pump(0.05)
+        pw.pin_open(True)
+        pw.hide()
+        pw.show()
+        pump(0.1)
+        self.assertFalse(pw._watch.is_running(),  # noqa: SLF001
+                         "钉住期间 show() 不该重启外点检测")
+
+    def test_blur_toggle_reuses_cached_backdrop_without_hiding(self) -> None:
+        """切回毛玻璃要用缓存的底图：面板不能消失（这是用户实测挂掉的那条路径）。"""
+        from PySide6.QtGui import QColor, QPixmap
+
+        pw, cat = self._panel()
+        pw.show()
+        pump(0.05)
+        cache = QPixmap(40, 40)
+        cache.fill(QColor("#304050"))
+        pw._backdrop_cache = cache        # noqa: SLF001 - 模拟"开面板时已经截过一次"
+        cat.material = "blur"
+        cat.opacity = 60
+        pw.pin_open(True)
+        pw.apply_appearance()
+        pump(0.1)
+        self.assertTrue(pw.isVisible(), "切换材质后面板必须还在")
+        self.assertTrue(pw.has_blur, "应当复用缓存底图，而不是回退纯色")
 
 
 class SettingsDialogThemeTests(unittest.TestCase):

@@ -1008,10 +1008,25 @@ class AppController(QObject):
 
         若该分类的抽屉面板正开着：**不关面板**，把对话框摆到面板旁边，
         并把每次改动实时刷到面板上（一边看一边调）；点「取消」还原原样。
+
+        ⚠️ 对话框是**非模态**的（``show()`` 而不是 ``exec_()``）：用户勾上
+        「由我决定弹出位置」后要能直接用鼠标去拖那个抽屉面板。``exec_()`` 是
+        应用级模态，会把同进程的抽屉面板一起禁掉——点它只会"叮"一声、拖不动，
+        连抓取膜都收不到事件（2026-12-25 实测反馈）。
         """
         cat = self.cfg.find(cat_id)
         if cat is None:
             return
+        # 已经开着一个设置窗口 → 提到前面，不叠第二个
+        existing = getattr(self, "_settings_dlg", None)
+        if existing is not None:
+            try:
+                existing.raise_()
+                existing.activateWindow()
+                return
+            except RuntimeError:      # 已被销毁
+                self._settings_dlg = None
+
         dlg = SettingsDialog(cat)
         dlg.open_folder_requested.connect(lambda cid: self._on_open_folder(cid))
         # 「应用到全部分类」：对话框先把界面值写回 cat，再回调这里复制到其余分类
@@ -1027,23 +1042,44 @@ class AppController(QObject):
             panel.pin_open(True)     # 调尺寸期间不许被"点外面/失焦"关掉
             dlg.adjustSize()
             self._place_dialog_beside(dlg, panel)
-        try:
-            code = dlg.exec_()
-        finally:
-            if panel is not None:
+
+        self._settings_dlg = dlg
+        dlg.setModal(False)
+        dlg.setWindowModality(Qt.WindowModality.NonModal)
+        dlg.accepted.connect(
+            lambda: self._finish_settings(cat, dlg, panel, snapshot, accepted=True)
+        )
+        dlg.rejected.connect(
+            lambda: self._finish_settings(cat, dlg, panel, snapshot, accepted=False)
+        )
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+
+    def _finish_settings(self, cat, dlg, panel, snapshot, accepted: bool) -> None:
+        """设置窗口关闭后的收尾（非模态对话框：确定/取消在这里落地）。"""
+        if getattr(self, "_settings_dlg", None) is dlg:
+            self._settings_dlg = None
+        live_panel = panel if (panel is not None and self.panel is panel) else None
+        if panel is not None:
+            try:
                 panel.pin_open(False)
                 # 对话框一关就恢复"正常可点"：拖完位置后用户还要用面板，
                 # 不能把它一直锁成只能拖的板砖。
                 panel.set_position_locked(False)
-        if code != SettingsDialog.DialogCode.Accepted:
-            if panel is not None:
+            except RuntimeError:      # 面板已被销毁（比如「应用到全部分类」关掉了它）
+                live_panel = None
+        dlg.deleteLater()
+
+        if not accepted:
+            if live_panel is not None:
                 _restore_appearance(cat, snapshot)
-                self._preview_panel_appearance(panel)      # 取消 → 面板回原样
+                self._preview_panel_appearance(live_panel)   # 取消 → 面板回原样
             return
 
-        if cat.position_mode == "manual" and panel is not None:
+        if cat.position_mode == "manual" and live_panel is not None:
             # 点「确定」＝确认这个位置：把面板此刻的左上角写进配置
-            cat.pos_x, cat.pos_y = int(panel.x()), int(panel.y())
+            cat.pos_x, cat.pos_y = int(live_panel.x()), int(live_panel.y())
             logger.info("固定弹出位置: %s → (%s, %s)", cat.id, cat.pos_x, cat.pos_y)
 
         if dlg.image_source:
@@ -1061,10 +1097,10 @@ class AppController(QObject):
         cat.sanitize()
         # 皮肤变化 → ICO 重建 + .lnk 重建（Windows 图标缓存需要文件重建才刷新）
         self._after_categories_changed()
-        if panel is not None:
+        if live_panel is not None:
             # 面板已经在实时预览里改成新样子：留着它，顺手把标题改成新名字
-            panel.refresh_title()
-            panel.apply_appearance()
+            live_panel.refresh_title()
+            live_panel.apply_appearance()
 
     def _preview_panel_appearance(self, panel) -> None:
         """把 cat 上最新的外观刷到正开着的面板（设置对话框实时预览）。"""

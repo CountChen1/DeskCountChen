@@ -70,6 +70,10 @@ QLineEdit, QSpinBox, QComboBox {
     selection-background-color: #6265FF;
 }
 QLineEdit:focus, QSpinBox:focus, QComboBox:focus { border: 1px solid #6265FF; }
+/* 勾选框：不写这条就是系统默认调色板（黑字），在 #22262E 深底上根本看不清。
+   小方框本身不自定义——系统默认的白底深勾在深色对话框里最清楚。 */
+QCheckBox { color: #EDF1F7; font-size: 12px; spacing: 7px; }
+QCheckBox:disabled { color: rgba(237,241,247,0.35); }
 QSpinBox::up-button, QSpinBox::down-button {
     width: 15px;
     background: rgba(255,255,255,0.10);

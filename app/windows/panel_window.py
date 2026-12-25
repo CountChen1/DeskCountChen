@@ -238,6 +238,8 @@ class PanelWindow(QWidget):
 
         # -- 背景（毛玻璃底图 / 淡入系数） ---------------------------------
         self._backdrop: QPixmap | None = None
+        # 模糊底图的平均亮度缓存（换底图时清空）：文字黑/白靠它决定
+        self._backdrop_lum_cache: float | None = None
         # 最近一次成功截到的底图：切回毛玻璃时直接复用，免得 hide/show 再截一次。
         # （hide/show 会重新武装"点外面关闭"的轮询，还必然闪一下，能免则免）
         self._backdrop_cache: QPixmap | None = None
@@ -372,12 +374,16 @@ class PanelWindow(QWidget):
     # -- 文字颜色随背景明暗自动切换 -------------------------------------------
 
     def _apply_text_colors(self) -> None:
-        color = QColor(self.cat.bg_color)
-        # ITU-R BT.601 亮度（0–255），< 128 判定为深色底
-        lum = 0.299 * color.red() + 0.587 * color.green() + 0.114 * color.blue()
+        """按"面板看上去到底是什么底色"选文字颜色（深底浅字 / 浅底深字）。
+
+        只看 ``bg_color`` 是不够的：毛玻璃模式下真正的底色是"背景色按透明度叠在
+        截到的桌面模糊图上"，桌面一深，浅色背景也会变成深灰，黑字就糊在里头看
+        不见了（用户实测反馈）。所以这里把底图平均亮度也按透明度加权算进来。
+        """
+        lum = self._effective_background_lum()
         is_dark_bg = lum < 128
         # 方向：深色底配浅字，浅色底配深字（先保对比度，再谈好看）
-        fg = "#F2F4F8" if is_dark_bg else "#1F2430"
+        fg = "#FFFFFF" if is_dark_bg else "#171B22"
         # hover：深底 → 纯白（更亮），浅底 → 纯黑（更深）
         hover_fg = "#FFFFFF" if is_dark_bg else "#000000"
         self._title.setStyleSheet(f"font-weight: 600; color: {fg}; background: transparent;")
@@ -389,6 +395,34 @@ class PanelWindow(QWidget):
         self._folder_btn.setStyleSheet(_btn_qss)
         self._settings_btn.setStyleSheet(_btn_qss)
         self.grid.set_hover_colors(fg, hover_fg)
+
+    def _effective_background_lum(self) -> float:
+        """面板"看上去"的背景亮度 0–255：背景色与模糊底图按透明度加权。"""
+        color = QColor(self.cat.bg_color)
+        bg_lum = 0.299 * color.red() + 0.587 * color.green() + 0.114 * color.blue()
+        coverage = max(0.0, min(1.0, float(self.cat.opacity) / 100.0))
+        backdrop_lum = self._backdrop_lum()
+        if backdrop_lum is None:
+            return bg_lum
+        return bg_lum * coverage + backdrop_lum * (1.0 - coverage)
+
+    def _backdrop_lum(self) -> float | None:
+        """模糊底图的平均亮度（缓存；没底图时返回 None）。"""
+        if self._backdrop is None or self._backdrop.isNull():
+            return None
+        if self._backdrop_lum_cache is not None:
+            return self._backdrop_lum_cache
+        try:
+            tiny = self._backdrop.toImage().scaled(
+                1, 1, Qt.AspectRatioMode.IgnoreAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            px = QColor(tiny.pixel(0, 0))
+            lum = 0.299 * px.red() + 0.587 * px.green() + 0.114 * px.blue()
+        except Exception:  # noqa: BLE001 - 算亮度失败就当没有底图
+            return None
+        self._backdrop_lum_cache = lum
+        return lum
 
     # -- 模型与定位 ----------------------------------------------------------
 
@@ -450,11 +484,15 @@ class PanelWindow(QWidget):
         """
         if not self._use_blur():
             self._backdrop = None
+            self._backdrop_lum_cache = None
+            self._apply_text_colors()      # 回到纯色底 → 文字颜色按背景色重定
             self.update()
             return
         cache = self._backdrop_cache
         if cache is not None and not cache.isNull():
             self._backdrop = cache
+            self._backdrop_lum_cache = None
+            self._apply_text_colors()
             self.update()
             return
         was_visible = self.isVisible()
@@ -782,6 +820,10 @@ class PanelWindow(QWidget):
         self._backdrop = backdrop
         if backdrop is not None:
             self._backdrop_cache = backdrop
+        # 换底图 → 亮度缓存作废，文字颜色要按新底图重新定（深底浅字/浅底深字）
+        self._backdrop_lum_cache = None
+        if hasattr(self, "_title"):
+            self._apply_text_colors()
         self._last_blur_ms = (time.perf_counter() - start) * 1000.0
         logger.info("面板模糊底图: %s（%.2f ms）",
                     "成功" if backdrop is not None else "失败→纯色回退",

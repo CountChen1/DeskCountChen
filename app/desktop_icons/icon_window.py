@@ -78,6 +78,11 @@ DROP_ACCENT_COLOR = "#4FB8FF"
 # 同步把内容整体缩到"高度少这么多"——看上去就是轻轻往上一浮，顶边不出界。
 HOVER_LIFT_PX = 7.0
 HOVER_LIFT_MS = 150
+# 背景全透明时补一层"人眼看不见的底"的最低 alpha（2/255 ≈ 0.8%，肉眼无感）。
+# 必须 > 0：图标窗口是分层窗口（WS_EX_LAYERED），系统按像素 alpha 判命中，
+# alpha=0 的像素算"透明"，鼠标消息直接落到桌面 —— 图标图片与边框之间的空白
+# 就收不到 Enter，悬停抬起只在图标图上生效。补这层底之后整个边框区域都能悬停。
+HIT_FILL_ALPHA = 2
 
 
 def resize_hint_text(px: int, h_px: int | None = None) -> str:
@@ -414,7 +419,7 @@ class IconWindow(QWidget):
                 self.setGeometry(rect)
             callback = self._lift_geometry_callback
             if callback is not None:
-                callback(self._cat_id, rect.x(), rect.y(), rect.width(), rect.height())
+                callback(self.cat_id, rect.x(), rect.y(), rect.width(), rect.height())
         finally:
             self._geometry_busy = False
         self._update_mask()
@@ -1203,6 +1208,20 @@ class IconWindow(QWidget):
 
         path = self._shape_path(frame_box)
         alpha = 0 if self._background_style == "transparent" else int(255 * self._background_opacity / 100)
+        # 命中底：图标窗口是分层窗口，系统按像素 alpha 判命中，alpha=0 的像素等于
+        # "这里没有窗口"，鼠标直接落到桌面 —— 用户在图标图片与边框之间的空白处
+        # 就收不到 Enter，看着像"只有图标图能触发悬停"。
+        hit_fill = QColor(self._background_color)
+        if not hit_fill.isValid():
+            hit_fill = QColor("#000000")
+        hit_fill.setAlpha(HIT_FILL_ALPHA)
+        if alpha <= 0:
+            painter.fillPath(path, hit_fill)
+        # 上浮时整块往上挪了 lift，原位最下面会腾出一条空档：那条空档也必须铺上
+        # 命中底，否则鼠标停在那里的瞬间被判成桌面 → 收回 → 又命中 → 无限抽搐。
+        band_top = int(round(offset)) + frame_box.height()
+        if self.height() > band_top:
+            painter.fillRect(QRect(0, band_top, self.width(), self.height() - band_top), hit_fill)
         if alpha > 0:
             base = QColor(self._background_color)
             base.setAlpha(alpha)

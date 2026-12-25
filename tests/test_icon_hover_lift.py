@@ -207,6 +207,37 @@ class HoverLiftPixelsTests(unittest.TestCase):
         self.assertGreater(image.pixelColor(image.width() // 2, 0).alpha(), 24)
         self.assertGreater(image.pixelColor(image.width() // 2, 1).alpha(), 24)
 
+    def test_transparent_background_still_hit_testable_inside_frame(self) -> None:
+        """分层窗口按像素 alpha 判命中：边框内的空白 alpha 必须 > 0，否则悬停收不到。
+
+        用户实测："在图标之外、边框之内的区域不触发悬停。"根因就是背景全透明时
+        那块像素 alpha=0，系统当成桌面、鼠标消息根本不进这个窗口。
+        """
+        win = _window()
+        self.addCleanup(win.deleteLater)
+        win.set_background("transparent", "#2B3038", 0)
+        win.set_borderless(True)
+        image = _render(win)
+        inside = image.pixelColor(2, image.height() // 2)
+        self.assertGreater(inside.alpha(), 0, "边框内的空白必须能被鼠标命中")
+        self.assertLessEqual(inside.alpha(), 8, "这层底要看不见，只用来给命中")
+        corner = image.pixelColor(0, 0)
+        self.assertEqual(corner.alpha(), 0, "圆角外面不能铺底，否则会挡住桌面")
+
+    def test_hit_band_survives_the_lift(self) -> None:
+        """上浮后原位最下面腾出的空档也必须能命中，否则鼠标会被漏到桌面 → 抽搐。"""
+        win = _window()
+        self.addCleanup(win.deleteLater)
+        win.set_background("transparent", "#2B3038", 0)
+        win.set_borderless(True)
+        win._set_hover_lift_now(1.0)  # noqa: SLF001
+        image = _render(win)
+        last_row = image.height() - 1
+        for x in (2, image.width() // 2, image.width() - 3):
+            alpha = image.pixelColor(x, last_row).alpha()
+            self.assertGreater(alpha, 0, f"x={x} 这一列的底部空档会漏鼠标")
+            self.assertLessEqual(alpha, 8, "这层底要看不见，只用来给命中")
+
     def test_paint_survives_all_shapes(self) -> None:
         for shape in ("rounded", "ring_sector", "center"):
             with self.subTest(shape=shape):
@@ -236,6 +267,23 @@ class HoverLiftInteractionTests(unittest.TestCase):
         self.assertGreaterEqual(win.hover_lift(), 0.9)
         win._set_hover_lift_now(0.0)   # mousePressEvent 内部就是这一句  # noqa: SLF001
         self.assertEqual(win.hover_lift(), 0.0)
+
+    def test_lift_geometry_callback_receives_grown_rect(self) -> None:
+        """嵌入桌面时靠这个回调把"长高"的几何交给 Win32 落位，参数必须对得上。"""
+        win = _window()
+        self.addCleanup(win.deleteLater)
+        calls: list[tuple] = []
+        win.set_lift_geometry_callback(
+            lambda cid, x, y, w, h: calls.append((cid, x, y, w, h))
+        )
+        span = int(round(win._lift_span_px()))  # noqa: SLF001
+        win._set_hover_lift_now(1.0)  # noqa: SLF001
+        self.assertTrue(calls, "抬起时要把长高的几何交出去")
+        self.assertEqual(calls[0], ("cat_hover", 300, 300 - span, 96, 96 + span))
+        calls.clear()
+        win._set_hover_lift_now(0.0)  # noqa: SLF001
+        self.assertTrue(calls, "落回去要再把原几何交回去")
+        self.assertEqual(calls[-1], ("cat_hover", 300, 300, 96, 96))
 
     def test_clear_hover_resets_lift(self) -> None:
         win = _window()

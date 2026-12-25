@@ -95,7 +95,12 @@ class IconAppearanceTests(unittest.TestCase):
         self.assertGreater(red.red(), red.green())
         window.set_background("transparent", "#FF0000", 80)
         self.app.processEvents()
-        self.assertEqual(window.grab().toImage().pixelColor(50, 10).alpha(), 0)
+        # 全透明背景不再是真的 alpha=0：分层窗口按像素 alpha 判命中，alpha=0 会让
+        # 鼠标在"图标与边框之间的空白"上直接落到桌面、收不到 Enter（悬停动效失灵）。
+        # 所以留一层肉眼看不见的底（≤8/255），只为让整块边框都能被鼠标命中。
+        faded = window.grab().toImage().pixelColor(50, 10).alpha()
+        self.assertGreater(faded, 0)
+        self.assertLessEqual(faded, 8)
 
     def test_transparent_background_forces_zero_opacity(self) -> None:
         window = self._window()

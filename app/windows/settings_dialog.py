@@ -16,6 +16,7 @@ import logging
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
+    QCheckBox,
     QColorDialog,
     QComboBox,
     QDialog,
@@ -39,6 +40,7 @@ from app.config import (
     MIN_PANEL_W,
     OPACITY_MAX,
     OPACITY_MIN,
+    POS_UNSET,
     RADIUS_MAX,
     RADIUS_MIN,
 )
@@ -180,6 +182,16 @@ class SettingsDialog(QDialog):
         idx = 0 if self.cat.position_mode == "anchor" else 1
         self.cmb_position.setCurrentIndex(idx)
 
+        # 手动摆位：勾上后抽屉面板变成"只能拖"的板子，拖到哪就记哪
+        self.chk_manual = QCheckBox("由我决定弹出位置（直接拖动面板）")
+        self.chk_manual.setToolTip(
+            "勾上之后，抽屉面板里点图标、点按钮全部暂时失效，\n"
+            "整块面板只能用鼠标拖动：拖到屏幕任意位置松手即保存，\n"
+            "点「确定」后记住这里，以后每次弹出都开在这个位置。"
+        )
+        self.chk_manual.setChecked(self.cat.position_mode == "manual")
+        self.chk_manual.toggled.connect(self._on_manual_toggled)
+
         self.cmb_material = QComboBox()
         self.cmb_material.addItem("毛玻璃（截屏模糊）", MATERIAL_BLUR)
         self.cmb_material.addItem("纯色（无模糊）", MATERIAL_SOLID)
@@ -198,6 +210,7 @@ class SettingsDialog(QDialog):
         form.addRow("背景色：", self.btn_color)
         form.addRow("透明度：", opacity_row)
         form.addRow("弹出位置：", self.cmb_position)
+        form.addRow("", self.chk_manual)
         form.addRow("面板材质：", self.cmb_material)
 
         buttons = QDialogButtonBox(
@@ -232,8 +245,18 @@ class SettingsDialog(QDialog):
         self.lb_apply_hint.setObjectName("hint")
         self.lb_apply_hint.setWordWrap(True)
 
+        # 勾上手动摆位时多给一句操作指引（提示的"悬浮提示"已经在 checkbox 上，
+        # 这里再放一条常驻文字，免得用户勾完不知道下一步该干什么）
+        self.lb_manual_hint = QLabel(
+            "现在可以直接用鼠标把抽屉面板拖到任意位置，松手即保存；"
+            "这期间面板里的图标和按钮暂时点不了。"
+        )
+        self.lb_manual_hint.setObjectName("hint")
+        self.lb_manual_hint.setWordWrap(True)
+
         layout = QVBoxLayout(self)
         layout.addLayout(form)
+        layout.addWidget(self.lb_manual_hint)
         layout.addWidget(btn_open_folder)
         layout.addWidget(self.btn_apply_all)
         layout.addWidget(self.lb_apply_hint)
@@ -246,6 +269,24 @@ class SettingsDialog(QDialog):
         self.sl_opacity.valueChanged.connect(self._emit_preview)
         self.cmb_position.currentIndexChanged.connect(self._emit_preview)
         self.cmb_material.currentIndexChanged.connect(self._emit_preview)
+        self._sync_manual_widgets()
+
+    def _on_manual_toggled(self, checked: bool) -> None:
+        """勾/取消「由我决定弹出位置」：下拉框跟着失效/恢复，并立刻推一次预览。"""
+        self._sync_manual_widgets()
+        self._emit_preview()
+
+    def _sync_manual_widgets(self) -> None:
+        manual = self.chk_manual.isChecked()
+        # 手动模式下"贴合落点/居中"没有意义，灰掉比留着让人误点好
+        self.cmb_position.setEnabled(not manual)
+        self.cmb_position.setToolTip(
+            "已由你决定位置：取消勾选「由我决定弹出位置」后这里才生效。" if manual else ""
+        )
+        if manual:
+            self.lb_manual_hint.show()
+        else:
+            self.lb_manual_hint.hide()
 
     def _update_color_button(self) -> None:
         self.btn_color.setStyleSheet(
@@ -298,7 +339,13 @@ class SettingsDialog(QDialog):
         cat.radius = self.sp_radius.value()
         cat.bg_color = self._bg_color
         cat.opacity = self.sl_opacity.value()
-        cat.position_mode = self.cmb_position.currentData() or "anchor"
+        if self.chk_manual.isChecked():
+            # 勾了「由我决定」→ manual；坐标由拖拽松手时实时写、确定时再确认一次
+            cat.position_mode = "manual"
+        else:
+            cat.position_mode = self.cmb_position.currentData() or "anchor"
+            # 取消勾选又选了贴合落点/居中 → 旧的手动坐标作废，别留着下次误用
+            cat.pos_x = cat.pos_y = POS_UNSET
         cat.material = self.cmb_material.currentData() or MATERIAL_BLUR
         # 永远"不改图标图片"：controller 拿到这两个值后什么都不做
         self._image_source = ""

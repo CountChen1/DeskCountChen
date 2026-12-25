@@ -122,6 +122,56 @@ def _edge_cursor(edge: str) -> Qt.CursorShape:
     return Qt.CursorShape.ArrowCursor
 
 
+class PositionDragMask(QWidget):
+    """盖在面板上的一层"抓取膜"：生效时内部一律点不到，整块面板只能拖。
+
+    用户要求（3.5.9）：「由我决定弹出位置」勾上后，面板里点图标、点按钮全部
+    失效，只能拿鼠标把整块面板拖到屏幕任意位置；松手立刻把坐标报上去（实时
+    保存），下次打开就固定在这个位置。
+
+    为什么用一层膜而不是逐个禁用控件：面板内部有网格、标题、两个按钮、边缘
+    拉伸区，逐个禁用既容易漏，又会改掉它们自己的光标/悬停样式；一层透明膜
+    盖住以后，所有鼠标事件都落在膜上，行为唯一、可预期。
+    """
+
+    #: 松手时的窗口左上角（全局逻辑坐标）
+    released = Signal(QPoint)
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setCursor(Qt.CursorShape.SizeAllCursor)
+        self.setToolTip("拖动面板到想要的位置，松手即保存")
+        self._grab_offset: QPoint | None = None
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            win = self.window()
+            self._grab_offset = (event.globalPosition().toPoint()
+                                 - win.frameGeometry().topLeft())
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        event.accept()      # 吞掉：下面任何控件都收不到这次点击
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if self._grab_offset is None:
+            event.accept()
+            return
+        if not (event.buttons() & Qt.MouseButton.LeftButton):
+            event.accept()
+            return
+        target = event.globalPosition().toPoint() - self._grab_offset
+        self.window().move(target)
+        event.accept()
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if self._grab_offset is not None and event.button() == Qt.MouseButton.LeftButton:
+            self._grab_offset = None
+            self.setCursor(Qt.CursorShape.SizeAllCursor)
+            self.released.emit(self.window().pos())
+        event.accept()
+
+
 def scaled_rect(rect: QRect, origin: QPointF, factor: float) -> QRect:
     """以 ``origin`` 为不动点把矩形缩放 ``factor`` 倍（纯函数，便于单测）。
 
@@ -169,6 +219,7 @@ class PanelWindow(QWidget):
     open_folder_requested = Signal(str)     # cat_id
     settings_requested = Signal(str)        # cat_id：右下角「面板设置」
     resized = Signal(str, int, int)         # cat_id, w, h
+    position_committed = Signal(int, int)   # 手动摆位松手的全局坐标 (x, y)
 
     def __init__(self, cat: CategoryConfig, item_px: int, icon_cache,
                  edit_press_ms: int = 400, parent: QWidget | None = None) -> None:
@@ -208,6 +259,8 @@ class PanelWindow(QWidget):
         # 钉住：面板设置对话框在改尺寸时，用户要一边看面板一边调，
         # 这期间面板绝不能被"失焦/点外面"关掉（见 pin_open）。
         self._pinned: bool = False
+        # 摆位锁定（「由我决定弹出位置」）：内部点不到，只能拖整块面板
+        self._pos_locked: bool = False
         self._last_blur_ms: float = 0.0
         self._final_geom = QRect()
         self._anim_start_geom = QRect()
@@ -267,6 +320,12 @@ class PanelWindow(QWidget):
         self._press_global = QPoint()
         self._start_geom = QRect()
         self._start_pos = QPoint()
+
+        # -- 手动摆位的抓取膜（「由我决定弹出位置」） -----------------------
+        # 必须最后建、最后 raise：它要盖在网格/标题/按钮之上，内部才点不到。
+        self._drag_mask = PositionDragMask(self)
+        self._drag_mask.hide()
+        self._drag_mask.released.connect(self._on_drag_released)
 
         w = max(MIN_W, int(cat.panel_w))
         h = max(MIN_H, int(cat.panel_h))
@@ -353,7 +412,8 @@ class PanelWindow(QWidget):
         if self.isVisible():
             self._shown_at = time.monotonic()
             self._deactivate_at = 0.0
-            self._watch.start()
+            if not self._pos_locked:     # 还在摆位就别把外点检测装回来
+                self._watch.start()
 
     @property
     def pinned(self) -> bool:
@@ -432,6 +492,72 @@ class PanelWindow(QWidget):
         x = avail.left() + (avail.width() - self.width()) // 2
         y = avail.top() + (avail.height() - self.height()) // 2
         self.move(max(avail.left(), x), max(avail.top(), y))
+
+    def place_manual(self, x: int, y: int) -> None:
+        """按用户拖好的固定坐标弹出（manual 模式）。
+
+        坐标是上次松手时的窗口左上角。这里再 clamp 一次：万一换过分辨率/缩放，
+        坐标可能落到屏幕外，硬搬回来比"面板凭空不见"好。
+        """
+        point = QPoint(int(x), int(y))
+        screen = QGuiApplication.screenAt(point) or QGuiApplication.primaryScreen()
+        if screen is None:
+            self.move(point)
+            return
+        avail = screen.availableGeometry()
+        w, h = self.width(), self.height()
+        px = min(max(avail.left(), point.x()), max(avail.left(), avail.right() - w + 1))
+        py = min(max(avail.top(), point.y()), max(avail.top(), avail.bottom() - h + 1))
+        self.move(px, py)
+
+    # -- 手动摆位：抓取膜 ---------------------------------------------------
+
+    def set_position_locked(self, locked: bool) -> None:
+        """开启/关闭"只能拖整块面板、内部点不到"的抓取状态。
+
+        勾上「由我决定弹出位置」时开着；这时面板绝不能被"点外面/失焦"关掉，
+        否则用户一拖、一松手、面板就没了。
+        """
+        locked = bool(locked)
+        if locked == self._pos_locked:
+            self._sync_drag_mask()
+            return
+        self._pos_locked = locked
+        if locked:
+            self._watch.stop()      # 摆位期间别让兜底轮询把面板关掉
+        else:
+            # 解锁＝用户摆完位回来了：重置开场宽限，别让刚才那串拖动/点击留下的
+            # 失活戳把面板在"刚放开鼠标"这一刻判死。
+            self._shown_at = time.monotonic()
+            self._deactivate_at = 0.0
+            if not self._pinned:
+                self._watch.start()
+        self._sync_drag_mask()
+
+    @property
+    def position_locked(self) -> bool:
+        return self._pos_locked
+
+    @property
+    def _hold_open(self) -> bool:
+        """面板此刻是否"必须赖着不走"：面板设置开着（钉住）或正在手动摆位。
+
+        这两种状态下，外点/失焦都不许把面板关掉——用户正在一边看一边调、或者
+        正拖着面板找位置，任何一次误关都会让他从头再来一遍。
+        """
+        return self._pinned or self._pos_locked
+
+    def _sync_drag_mask(self) -> None:
+        if self._pos_locked:
+            self._drag_mask.setGeometry(self.rect())
+            self._drag_mask.show()
+            self._drag_mask.raise_()
+        else:
+            self._drag_mask.hide()
+
+    def _on_drag_released(self, pos: QPoint) -> None:
+        """松手：把新的左上角坐标报给控制器（实时保存，不等点确定）。"""
+        self.position_committed.emit(int(pos.x()), int(pos.y()))
 
     # -- 出现动画：94% → 100% + 背景 alpha 0 → 目标 -------------------------
 
@@ -791,8 +917,8 @@ class PanelWindow(QWidget):
         能关：外点、失焦这两类"自动关闭"一律忽略。否则调设置时点一下对话框
         就算"点外面"，面板会当场消失。
         """
-        if self._pinned and reason in (REASON_DEACTIVATE, REASON_CLICK_OUTSIDE):
-            logger.debug("面板已钉住：忽略自动关闭（%s）", reason)
+        if self._hold_open and reason in (REASON_DEACTIVATE, REASON_CLICK_OUTSIDE):
+            logger.debug("面板被按住（setting/摆位中）：忽略自动关闭（%s）", reason)
             return
         if self._closing:
             return
@@ -883,8 +1009,8 @@ class PanelWindow(QWidget):
 
         if not self.isVisible():
             return
-        if self._pinned:
-            return          # 设置对话框开着：面板是给人看的，不许自己关
+        if self._hold_open:
+            return          # 设置对话框开着 / 正在摆位：面板是给人看的，不许自己关
         if self._deactivate_at <= 0.0:      # 从未收到过失活事件：没什么可判的
             return
         elapsed_ms = (self._deactivate_at - self._shown_at) * 1000.0
@@ -937,7 +1063,7 @@ class PanelWindow(QWidget):
         # ⚠️ 钉住期间（面板设置开着）绝不能重启：设置窗口重截底图时会 hide→show，
         # 一旦这里重新 start，那一次 show 就把"点外面关闭"重新武装起来，用户在
         # 设置对话框里点一下 = 点外面 → 面板当场消失（实测就是这个）。
-        if not self._pinned:
+        if not self._hold_open:
             self._watch.start()
 
     def hideEvent(self, event) -> None:  # noqa: N802
@@ -951,6 +1077,8 @@ class PanelWindow(QWidget):
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
+        if self._pos_locked:
+            self._drag_mask.setGeometry(self.rect())   # 膜始终铺满整个面板
         self._on_geometry_changed()
 
     def _on_geometry_changed(self) -> None:

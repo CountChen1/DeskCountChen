@@ -51,7 +51,9 @@ DELETED_DIRS_MAX = 200
 
 _COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 _DEFAULT_BG_COLOR = "#F5F6F8"
-_POSITION_MODES = ("anchor", "center")
+_POSITION_MODES = ("anchor", "center", "manual")
+#: 手动位置的"未记录"哨兵：面板设置里勾了「由我决定弹出位置」再拖一次才会写真实坐标。
+POS_UNSET = -1
 
 # 面板材质（v1.5）：blur = 截屏 + 降采样模糊的毛玻璃；solid = 纯色填充（v1.4 行为）
 MATERIAL_BLUR = "blur"
@@ -268,8 +270,15 @@ class CategoryConfig:
     radius: int = 12                 # 面板圆角 0–24
     bg_color: str = _DEFAULT_BG_COLOR
     opacity: int = 88                # 面板透明度 0–100（0=只剩内容）
-    position_mode: str = "anchor"    # anchor=贴合鼠标落点 / center=屏幕居中
+    position_mode: str = "anchor"    # anchor=贴合鼠标落点 / center=屏幕居中 / manual=固定坐标
     material: str = MATERIAL_BLUR    # v1.5：blur=毛玻璃(截屏模糊) / solid=纯色
+    # manual 模式的固定坐标（全局逻辑像素）；-1 = 还没拖过，第一次照常按锚点弹
+    pos_x: int = POS_UNSET
+    pos_y: int = POS_UNSET
+
+    def has_manual_pos(self) -> bool:
+        """是否已经记录过手动位置（两个坐标都在才作数）。"""
+        return self.pos_x >= 0 and self.pos_y >= 0
 
     def dir_path(self, root: Path) -> Path:
         """本分类的数据目录（不创建）。"""
@@ -290,6 +299,8 @@ class CategoryConfig:
             "opacity": self.opacity,
             "position_mode": self.position_mode,
             "material": self.material,
+            "pos_x": self.pos_x,
+            "pos_y": self.pos_y,
         }
 
     @classmethod
@@ -313,6 +324,8 @@ class CategoryConfig:
             position_mode=mode,
             # v1.5：旧配置（v1.4）没有该字段 → 默认毛玻璃，向后兼容
             material=normalize_material(d.get("material")),
+            pos_x=clamp_int(d.get("pos_x"), POS_UNSET, 20000, POS_UNSET),
+            pos_y=clamp_int(d.get("pos_y"), POS_UNSET, 20000, POS_UNSET),
         )
 
     def sanitize(self) -> None:
@@ -327,6 +340,8 @@ class CategoryConfig:
         if self.position_mode not in _POSITION_MODES:
             self.position_mode = "anchor"
         self.material = normalize_material(self.material)
+        self.pos_x = clamp_int(self.pos_x, POS_UNSET, 20000, POS_UNSET)
+        self.pos_y = clamp_int(self.pos_y, POS_UNSET, 20000, POS_UNSET)
 
 
 @dataclass

@@ -88,6 +88,9 @@ _APPEARANCE_FIELDS = (
     "opacity",
     "position_mode",
     "material",
+    # 手动摆位：取消时要连坐标一起还原，否则"勾了又取消"会留下没被确认的位置
+    "pos_x",
+    "pos_y",
 )
 
 
@@ -565,14 +568,12 @@ class AppController(QObject):
         pw.open_folder_requested.connect(self._on_open_folder)
         pw.settings_requested.connect(self._on_panel_settings_requested)
         pw.resized.connect(self._on_panel_resized)
+        pw.position_committed.connect(self._on_panel_position_committed)
         pw.grid.order_changed.connect(self._on_order_changed)
         pw.grid.launch_requested.connect(self._launch_entry)
 
         anchor_rect = self._anchor_rect(anchor)
-        if cat.position_mode == "center":
-            pw.place_center(anchor_rect)
-        else:
-            pw.place_near(anchor_rect)
+        self._place_panel(pw, cat, anchor_rect)
 
         # v1.5：模糊底图必须在 show() 之前截（否则会把面板自己截进去），
         # 同时把几何缩到 94% 作为缩放动画的起点。
@@ -601,6 +602,17 @@ class AppController(QObject):
             # 桌面 .lnk 已删时不该有请求；手动启动的兜底：照样能开面板
             logger.info("分类 %s 处于隐藏状态，仍按请求打开面板", cat.dir)
         self.open_panel(cat.id, QPoint(int(x), int(y)))
+
+    @staticmethod
+    def _place_panel(pw, cat, anchor_rect: QRect) -> None:
+        """按分类的弹出位置模式把面板摆好（三种模式集中在这里，便于单测）。"""
+        if cat.position_mode == "manual" and cat.has_manual_pos():
+            # 「由我决定弹出位置」：每次都开在用户上次拖好的地方
+            pw.place_manual(cat.pos_x, cat.pos_y)
+        elif cat.position_mode == "center":
+            pw.place_center(anchor_rect)
+        else:
+            pw.place_near(anchor_rect)
 
     @staticmethod
     def _anchor_rect(anchor: QPoint | None) -> QRect:
@@ -1020,11 +1032,19 @@ class AppController(QObject):
         finally:
             if panel is not None:
                 panel.pin_open(False)
+                # 对话框一关就恢复"正常可点"：拖完位置后用户还要用面板，
+                # 不能把它一直锁成只能拖的板砖。
+                panel.set_position_locked(False)
         if code != SettingsDialog.DialogCode.Accepted:
             if panel is not None:
                 _restore_appearance(cat, snapshot)
                 self._preview_panel_appearance(panel)      # 取消 → 面板回原样
             return
+
+        if cat.position_mode == "manual" and panel is not None:
+            # 点「确定」＝确认这个位置：把面板此刻的左上角写进配置
+            cat.pos_x, cat.pos_y = int(panel.x()), int(panel.y())
+            logger.info("固定弹出位置: %s → (%s, %s)", cat.id, cat.pos_x, cat.pos_y)
 
         if dlg.image_source:
             try:
@@ -1049,6 +1069,13 @@ class AppController(QObject):
     def _preview_panel_appearance(self, panel) -> None:
         """把 cat 上最新的外观刷到正开着的面板（设置对话框实时预览）。"""
         cat = panel.cat
+        manual = cat.position_mode == "manual"
+        # 「由我决定弹出位置」：立刻给面板盖上抓取膜（内部点不到，只能拖整块），
+        # 并且不加宽高/坐标的 clamp —— 用户正拖着它，程序别去抢位置。
+        panel.set_position_locked(manual)
+        if manual:
+            panel.apply_appearance()
+            return
         screen = (QGuiApplication.screenAt(panel.frameGeometry().center())
                   or QGuiApplication.primaryScreen())
         w, h = int(cat.panel_w), int(cat.panel_h)
@@ -1263,6 +1290,23 @@ class AppController(QObject):
             return
         cat.panel_w, cat.panel_h = w, h
         self._schedule_save()
+
+    def _on_panel_position_committed(self, x: int, y: int) -> None:
+        """手动摆位松手：立刻记下坐标并存盘（用户要求"松手后实时保存"）。
+
+        存的是窗口左上角；下次 ``open_panel`` 走 ``place_manual`` 复原。
+        """
+        cat = self.cfg.find(self.active_cat_id or "")
+        if cat is None:
+            logger.debug("摆位坐标无处可记（面板已不属于任何分类）: %s,%s", x, y)
+            return
+        if cat.position_mode != "manual":
+            # 没在"由我决定"模式下就被拖了（比如按住标题拖）→ 只当临时移动，不写盘
+            return
+        cat.pos_x, cat.pos_y = int(x), int(y)
+        cat.sanitize()
+        self._schedule_save()
+        logger.info("已记录面板位置: %s → (%s, %s)", cat.id, cat.pos_x, cat.pos_y)
 
     def _on_order_changed(self) -> None:
         """面板内拖拽排序完成 → 200ms 去抖写回 .order.json（v1.3 密集名单）。"""

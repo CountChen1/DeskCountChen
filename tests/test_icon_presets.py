@@ -1,9 +1,9 @@
 """内置风格图标素材 + 「风格选择」浮窗。
 
 覆盖：
-1. 素材齐全（5 套 × 12 类 = 60 张，384×384、带透明通道）；
-2. 分类中文名 → 素材 slug 的映射（含 "AI 工具" 与 "AI工具" 这类空格差异）；
-3. 浮窗行为：5 个风格按钮、每组 12 张图、切风格重建、"本类"高亮、单击发路径；
+1. 素材：老五套 5 × 12 张齐全；新加的三套（soft/night/outline）各 7 张核心分类；
+2. 分类中文名 → 素材 slug 的映射（含 "AI 工具" 与 "AI工具"、"系统工具" 这类别称）；
+3. 浮窗行为：8 个风格按钮、按各套实际张数出图、切风格重建、"本类"高亮、单击发路径；
 4. 设置面板：原来那行标题「图标图片」变成了「风格选择」按钮，点开浮窗、关面板连带关浮窗；
 5. 控制器：单击素材直接写进 ``.icons\\<cat_id>.png``，不进裁剪编辑器。
 """
@@ -28,27 +28,48 @@ from tests.test_desktop_icons_layout import Cat, _config, _slot  # noqa: E402
 
 PRESET_ROOT = Path(__file__).resolve().parents[1] / "icon_presets"
 
+#: 老五套是 12 类全量，新加的三套只给核心 7 类（用户提供的 DesktopIconPack）
+LEGACY_STYLES = ("neon", "clay", "flat", "pixel", "sticker")
+NEW_STYLES = ("soft", "night", "outline")
+
 
 class PresetAssetTests(unittest.TestCase):
     """素材本体：张数、尺寸、透明通道。"""
 
-    def test_every_style_has_every_category(self) -> None:
-        for style, name in preset_icons.STYLES:
-            files = sorted((PRESET_ROOT / style).glob("*.png"))
-            slugs = {p.stem for p in files}
+    def test_legacy_styles_are_complete(self) -> None:
+        for style in LEGACY_STYLES:
+            slugs = {p.stem for p in (PRESET_ROOT / style).glob("*.png")}
             expected = {slug for slug, _ in preset_icons.PRESET_CATEGORIES}
-            self.assertEqual(slugs, expected, f"{name} 素材不全：{sorted(expected - slugs)}")
+            self.assertEqual(slugs, expected, f"{style} 素材不全：{sorted(expected - slugs)}")
 
-    def test_png_is_square_and_has_alpha(self) -> None:
-        sample = PRESET_ROOT / "neon" / "game.png"
-        image = QImage(str(sample))
+    def test_new_styles_cover_core_categories(self) -> None:
+        for style in NEW_STYLES:
+            slugs = {p.stem for p in (PRESET_ROOT / style).glob("*.png")}
+            self.assertEqual(slugs, set(preset_icons.CORE_SLUGS), f"{style} 覆盖不对：{sorted(slugs)}")
+
+    def test_every_style_has_something(self) -> None:
+        for style in preset_icons.STYLE_IDS:
+            self.assertTrue(preset_icons.icons_in_style(style), f"{style} 一张图都没有")
+
+    def test_legacy_png_is_square_and_has_alpha(self) -> None:
+        image = QImage(str(PRESET_ROOT / "neon" / "game.png"))
         self.assertFalse(image.isNull(), "素材读不出来")
         self.assertEqual((image.width(), image.height()), (384, 384))
         self.assertTrue(image.hasAlphaChannel(), "素材应当是透明底的圆角方图")
 
+    def test_new_pack_png_is_256_and_has_alpha(self) -> None:
+        for style in NEW_STYLES:
+            image = QImage(str(PRESET_ROOT / style / "ai.png"))
+            self.assertFalse(image.isNull(), f"{style} 素材读不出来")
+            self.assertEqual((image.width(), image.height()), (256, 256), f"{style} 尺寸不对")
+            self.assertTrue(image.hasAlphaChannel(), f"{style} 应当是透明底")
+
     def test_total_count(self) -> None:
         total = len(list(PRESET_ROOT.rglob("*.png")))
-        self.assertEqual(total, len(preset_icons.STYLE_IDS) * len(preset_icons.PRESET_CATEGORIES))
+        expected = sum(len(preset_icons.icons_in_style(s)) for s in preset_icons.STYLE_IDS)
+        self.assertEqual(total, expected)
+        # 5×12 + 3×7 = 81
+        self.assertEqual(total, len(LEGACY_STYLES) * 12 + len(NEW_STYLES) * 7)
 
 
 class MappingTests(unittest.TestCase):
@@ -65,6 +86,11 @@ class MappingTests(unittest.TestCase):
         self.assertEqual(preset_icons.slug_for_label("AI\u3000工具"), "ai")
         self.assertEqual(preset_icons.slug_for_label("ai工具"), "ai")
 
+    def test_aliases(self) -> None:
+        # 用户的分类叫"系统工具"，素材表里原本写的是"系统硬件"
+        self.assertEqual(preset_icons.slug_for_label("系统工具"), "system")
+        self.assertEqual(preset_icons.slug_for_label("游戏娱乐"), "game")
+
     def test_unknown_label(self) -> None:
         self.assertIsNone(preset_icons.slug_for_label("我的杂项"))
         self.assertIsNone(preset_icons.slug_for_label(""))
@@ -78,10 +104,18 @@ class MappingTests(unittest.TestCase):
         for _slug, _name, path in icons:
             self.assertTrue(path.is_file(), f"缺素材 {path}")
 
+    def test_partial_style_returns_only_existing(self) -> None:
+        icons = preset_icons.icons_in_style("soft")
+        self.assertEqual([slug for slug, _n, _p in icons], list(preset_icons.CORE_SLUGS))
+        for _slug, _name, path in icons:
+            self.assertTrue(path.is_file(), f"缺素材 {path}")
+
     def test_describe_counts(self) -> None:
         desc = preset_icons.describe()
         self.assertEqual([style for style, _n, _c in desc], list(preset_icons.STYLE_IDS))
-        self.assertTrue(all(count == len(preset_icons.PRESET_CATEGORIES) for _s, _n, count in desc))
+        for style, _name, count in desc:
+            self.assertEqual(count, len(preset_icons.icons_in_style(style)))
+        self.assertEqual(len(desc), len(LEGACY_STYLES) + len(NEW_STYLES))
 
 
 class StylePickerTests(unittest.TestCase):
@@ -95,15 +129,18 @@ class StylePickerTests(unittest.TestCase):
         self.addCleanup(picker.close)
         return picker
 
-    def test_five_style_buttons(self) -> None:
+    def test_all_style_buttons(self) -> None:
         picker = self._picker()
         names = [btn.text() for btn in picker._style_buttons.values()]  # noqa: SLF001
         self.assertEqual(names, [name for _s, name in preset_icons.STYLES])
+        self.assertEqual(len(names), 8, "现在应当是 8 套风格")
         self.assertEqual(picker.style(), preset_icons.STYLE_IDS[0])
 
     def test_grid_shows_every_category_of_that_style(self) -> None:
         picker = self._picker()
-        self.assertEqual(len(picker.thumbs()), len(preset_icons.PRESET_CATEGORIES))
+        self.assertEqual(len(picker.thumbs()), len(preset_icons.icons_in_style(picker.style())))
+        picker.set_style("soft")
+        self.assertEqual(len(picker.thumbs()), len(preset_icons.CORE_SLUGS))
 
     def test_switch_style_rebuilds_grid(self) -> None:
         picker = self._picker()
@@ -112,6 +149,13 @@ class StylePickerTests(unittest.TestCase):
         self.assertTrue(picker._style_buttons["pixel"].isChecked())  # noqa: SLF001
         self.assertFalse(picker._style_buttons["neon"].isChecked())  # noqa: SLF001
         self.assertEqual(len(picker.thumbs()), len(preset_icons.PRESET_CATEGORIES))
+
+    def test_switch_to_new_pack_shrinks_grid(self) -> None:
+        picker = self._picker()
+        tall = picker._scroll.height()  # noqa: SLF001
+        picker.set_style("outline")
+        self.assertEqual(len(picker.thumbs()), len(preset_icons.CORE_SLUGS))
+        self.assertLess(picker._scroll.height(), tall, "7 张图应当比 12 张图矮")  # noqa: SLF001
 
     def test_current_category_is_marked(self) -> None:
         picker = self._picker("影音娱乐")

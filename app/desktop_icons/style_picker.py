@@ -38,6 +38,8 @@ logger = logging.getLogger(__name__)
 PANEL_WIDTH = 384
 THUMB_PX = 72
 GRID_COLUMNS = 4
+#: 风格按钮一行放几个（现在有 8 套风格，一行放不下，必须换行排）
+STYLE_COLUMNS = 4
 #: 浮窗与被它"跟着"的设置面板之间留的空隙
 PICKER_GAP_PX = 10
 
@@ -80,7 +82,7 @@ QScrollArea { background: transparent; border: none; }
 
 
 class IconStylePicker(QDialog):
-    """风格选择浮窗：五套风格 + 每套 12 张分类图。"""
+    """风格选择浮窗：八套风格，每套按各自覆盖的分类出图（老五套 12 张，新三套 7 张）。"""
 
     #: 用户单击了某张图：参数是该图片的绝对路径
     picked = Signal(str)
@@ -128,9 +130,9 @@ class IconStylePicker(QDialog):
         title_row.addWidget(close_btn)
         body.addLayout(title_row)
 
-        style_row = QHBoxLayout()
+        style_row = QGridLayout()
         style_row.setSpacing(6)
-        for style_id, name in preset_icons.STYLES:
+        for index, (style_id, name) in enumerate(preset_icons.STYLES):
             btn = QPushButton(name)
             btn.setCheckable(True)
             btn.setChecked(style_id == self._style)
@@ -138,8 +140,7 @@ class IconStylePicker(QDialog):
             btn.setToolTip(f"看「{name}」这套的全部图标")
             btn.clicked.connect(lambda _checked=False, s=style_id: self.set_style(s))
             self._style_buttons[style_id] = btn
-            style_row.addWidget(btn)
-        style_row.addStretch(1)
+            style_row.addWidget(btn, index // STYLE_COLUMNS, index % STYLE_COLUMNS)
         body.addLayout(style_row)
 
         self._grid_host = QWidget()
@@ -152,6 +153,7 @@ class IconStylePicker(QDialog):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setWidget(self._grid_host)
         scroll.setFixedHeight(self._grid_height())
+        self._scroll = scroll
         body.addWidget(scroll)
 
         self._rebuild_grid()
@@ -162,13 +164,14 @@ class IconStylePicker(QDialog):
         return self._style
 
     def set_style(self, style_id: str) -> None:
-        """切换风格（同步按钮选中态并重建图片区）。"""
+        """切换风格（同步按钮选中态、重建图片区、按新格数调整高度）。"""
         if style_id not in preset_icons.STYLE_NAMES or style_id == self._style:
             return
         self._style = style_id
         for key, btn in self._style_buttons.items():
             btn.setChecked(key == style_id)
         self._rebuild_grid()
+        self._apply_grid_height()
 
     def thumbs(self) -> list[QToolButton]:
         """当前风格下的图片按钮（单测用）。"""
@@ -192,9 +195,20 @@ class IconStylePicker(QDialog):
     # -- 内部 ---------------------------------------------------------------
 
     def _grid_height(self) -> int:
-        rows = max(1, (len(preset_icons.PRESET_CATEGORIES) + GRID_COLUMNS - 1) // GRID_COLUMNS)
+        """图片区高度：按**当前风格实际有几张图**算行数（每套覆盖张数不再固定）。"""
+        count = len(preset_icons.icons_in_style(self._style))
+        rows = max(1, (count + GRID_COLUMNS - 1) // GRID_COLUMNS)
         cell = THUMB_PX + 26  # 图 + 分类名
         return rows * cell + (rows - 1) * 6 + 4
+
+    def _apply_grid_height(self) -> None:
+        """换风格后图片区张数可能变（12 → 7），高度跟着重算并让浮窗收紧。"""
+        scroll = getattr(self, "_scroll", None)
+        if scroll is None:
+            return
+        scroll.setFixedHeight(self._grid_height())
+        if self.isVisible():
+            self.adjustSize()
 
     def _rebuild_grid(self) -> None:
         """按当前风格重排图片区。"""

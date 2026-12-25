@@ -1,15 +1,23 @@
 """内置"风格图标"素材表（随包携带，见 ``icon_presets/``）。
 
-素材是 12 类常见应用分类 × 5 套风格的方图（384×384 PNG，圆角底板 + 透明外圈），
-放进来给"图标设置 → 风格选择"浮窗一键换图标用。**不写进用户数据目录**：只读，
-由 ``icon_presets/<style>/<slug>.png`` 提供，frozen 态从 PyInstaller 的
+素材按 ``icon_presets/<style>/<slug>.png`` 存放，给"图标设置 → 风格选择"浮窗
+一键换图标用。**不写进用户数据目录**：只读，frozen 态从 PyInstaller 的
 ``_MEIPASS``（即 ``_internal``）里取。
 
+两批素材：
+- 老的五套（neon / clay / flat / pixel / sticker）：12 类 × 384×384 PNG，
+  圆角底板 + 透明外圈；
+- 新加的三套（soft / night / outline，来自用户提供的 DesktopIconPack）：
+  **7 类** × 256×256 PNG，恰好覆盖目前实际在用的七个分类。
+
+因此"每套都有 12 类"不再是硬前提：某套缺某个 slug 时，浮窗只少一张图，
+:func:`icons_in_style` 会按实际存在的文件返回。
+
 约定：
-- ``style`` 用英文 id（neon / clay / flat / pixel / sticker），显示名走 :data:`STYLE_NAMES`；
+- ``style`` 用英文 id，显示名走 :data:`STYLE_NAMES`；
 - ``slug`` 是分类语义（game / media / ...），与用户分类的**中文名**通过
-  :func:`slug_for_label` 对应。用户改了分类名就匹配不到，浮窗只少一个"本类"标记，
-  不影响挑图。
+  :func:`slug_for_label` 对应（见 :data:`LABEL_ALIASES` 里的别称）。
+  用户改了分类名就匹配不到，浮窗只少一个"本类"标记，不影响挑图。
 """
 
 from __future__ import annotations
@@ -17,13 +25,16 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-#: 五套风格的 id 与显示名（顺序即浮窗里的排列）
+#: 八套风格的 id 与显示名（顺序即浮窗里的排列）
 STYLES: tuple[tuple[str, str], ...] = (
     ("neon", "霓虹玻璃"),
     ("clay", "马卡龙黏土"),
     ("flat", "扁平线描"),
     ("pixel", "像素复古"),
     ("sticker", "动漫贴纸"),
+    ("soft", "柔彩渐变"),
+    ("night", "霓虹暗夜"),
+    ("outline", "描边贴纸"),
 )
 
 STYLE_IDS: tuple[str, ...] = tuple(style for style, _ in STYLES)
@@ -47,6 +58,21 @@ PRESET_CATEGORIES: tuple[tuple[str, str], ...] = (
 
 CATEGORY_NAMES: dict[str, str] = {slug: name for slug, name in PRESET_CATEGORIES}
 
+#: 新加三套素材只覆盖这 7 类（用户实际在用的分类），顺序与 PRESET_CATEGORIES 一致
+CORE_SLUGS: tuple[str, ...] = ("game", "media", "study", "social", "system", "download", "ai")
+
+#: 分类别名：同一个 slug 可能有好几种叫法（"系统工具" 与 "系统硬件" 都算系统）
+LABEL_ALIASES: tuple[tuple[str, str], ...] = (
+    ("系统工具", "system"),
+    ("系统与硬件", "system"),
+    ("游戏娱乐", "game"),
+    ("游戏与娱乐", "game"),
+    ("影音与娱乐", "media"),
+    ("工作与学习", "study"),
+    ("文档与下载", "download"),
+    ("社交与通讯", "social"),
+)
+
 _RESOURCE_DIR_NAME = "icon_presets"
 
 
@@ -68,6 +94,7 @@ def _norm(text: object) -> str:
 
 
 _NORM_TO_SLUG: dict[str, str] = {_norm(name): slug for slug, name in PRESET_CATEGORIES}
+_NORM_TO_SLUG.update({_norm(alias): slug for alias, slug in LABEL_ALIASES})
 
 
 def slug_for_label(label: object) -> str | None:
@@ -86,7 +113,11 @@ def available() -> bool:
 
 
 def icons_in_style(style: str) -> list[tuple[str, str, Path]]:
-    """某风格下的全部素材：``[(slug, 中文名, 路径), ...]``（按 :data:`PRESET_CATEGORIES` 顺序）。"""
+    """某风格下**实际存在**的素材：``[(slug, 中文名, 路径), ...]``。
+
+    按 :data:`PRESET_CATEGORIES` 的顺序；缺的 slug 直接跳过（新加的三套只覆盖
+    7 类，不会凑出假图）。
+    """
     out: list[tuple[str, str, Path]] = []
     for slug, name in PRESET_CATEGORIES:
         path = icon_path(style, slug)

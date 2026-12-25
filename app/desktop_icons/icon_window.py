@@ -16,7 +16,17 @@ import math
 import os
 from typing import Callable
 
-from PySide6.QtCore import QPoint, QPointF, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import (
+    QEasingCurve,
+    QPoint,
+    QPointF,
+    QRect,
+    QSize,
+    Qt,
+    QTimer,
+    QVariantAnimation,
+    Signal,
+)
 from PySide6.QtGui import (
     QColor,
     QCursor,
@@ -63,6 +73,11 @@ RESIZE_MARGIN_PX = 10
 ROTATION_HINT = "长按 Ctrl 键拖动图标可实现图标的旋转"
 # 拖放收纳：文件悬停在图标上时的加亮圈颜色（亮蓝，与白色悬停描边区分开）
 DROP_ACCENT_COLOR = "#4FB8FF"
+# 悬停抬起：鼠标停在图标上时，整块（边框 + 图标 + 文字）往上抬这么多像素。
+# 窗口是"图标多大窗口就多大"，抬起来的内容会顶出上边界被裁掉，所以抬多少就
+# 同步把内容整体缩到"高度少这么多"——看上去就是轻轻往上一浮，顶边不出界。
+HOVER_LIFT_PX = 7.0
+HOVER_LIFT_MS = 150
 
 
 def resize_hint_text(px: int, h_px: int | None = None) -> str:
@@ -171,6 +186,10 @@ class IconWindow(QWidget):
         self._drop_active = False
         self._resize_edge = ""
         self._hover_edge = ""                # 悬停中的缩放边框（高亮反馈）
+        # 悬停抬起动效：0 = 原位，1 = 抬到最高。只改绘制，不动窗口几何，
+        # 这样图标位置、槽位、拖拽命中全都不受影响（位置绝不能自己动）。
+        self._hover_t = 0.0
+        self._lift_anim: QVariantAnimation | None = None
         # 窗口式缩放：起始外框（全局逻辑坐标）+ 按下点在"未旋转边框坐标系"里的位置
         self._resize_start = QRect()
         self._resize_inverse: QTransform | None = None
@@ -330,6 +349,62 @@ class IconWindow(QWidget):
         if self._hover_edge:
             self._hover_edge = ""
             self._refresh()
+        # 抬起动效也一起归位：弹窗/换布局时不能把图标停在半空中
+        self._set_hover_lift_now(0.0)
+
+    # ---------------------------------------------------------------- 悬停抬起
+
+    def hover_lift(self) -> float:
+        """当前抬起进度（0 = 原位，1 = 抬到底）；给测试和排查用。"""
+        return float(self._hover_t)
+
+    def _hover_lift_px(self) -> float:
+        """当前应该抬起多少像素（按面板高度收敛，极矮的图标不至于抬飞）。"""
+        if self._hover_t <= 0.0:
+            return 0.0
+        span = min(HOVER_LIFT_PX, max(0.0, self.height() * 0.18))
+        return span * float(self._hover_t)
+
+    def _ensure_lift_anim(self) -> QVariantAnimation:
+        if self._lift_anim is None:
+            anim = QVariantAnimation(self)
+            anim.setDuration(HOVER_LIFT_MS)
+            anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+            anim.valueChanged.connect(self._on_lift_value)
+            self._lift_anim = anim
+        return self._lift_anim
+
+    def _on_lift_value(self, value) -> None:
+        try:
+            self._hover_t = max(0.0, min(1.0, float(value)))
+        except (TypeError, ValueError):
+            return
+        self.update()
+
+    def _animate_lift(self, target: float) -> None:
+        """把抬起进度缓动到 target（已在目标值就什么都不做）。"""
+        target = 1.0 if target >= 0.5 else 0.0
+        if abs(self._hover_t - target) < 0.001:
+            return
+        anim = self._ensure_lift_anim()
+        anim.stop()
+        anim.setStartValue(float(self._hover_t))
+        anim.setEndValue(float(target))
+        anim.start()
+
+    def _set_hover_lift_now(self, value: float) -> None:
+        """立刻把抬起进度设成某值（不走动画）。"""
+        if self._lift_anim is not None:
+            self._lift_anim.stop()
+        try:
+            self._hover_t = max(0.0, min(1.0, float(value)))
+        except (TypeError, ValueError):
+            self._hover_t = 0.0
+        self.update()
+
+    def enterEvent(self, ev) -> None:  # noqa: N802
+        super().enterEvent(ev)
+        self._animate_lift(1.0)
 
     def set_icon_opacity(self, opacity: int) -> None:
         """图标本身的不透明度（0–100，只作用于图标图片，不动背景）。"""
@@ -707,11 +782,18 @@ class IconWindow(QWidget):
             else:
                 self._mode = "drag"
                 self._dragging = False
+            # 开始交互就把"抬起"收回去：拖动/缩放/旋转时内容必须贴着实位走，
+            # 半浮着会让用户觉得手指点偏了、落点也看着不对。
+            self._set_hover_lift_now(0.0)
             self.pressed.emit(self.cat_id)
         ev.accept()
 
     def mouseMoveEvent(self, ev) -> None:  # noqa: N802
         if not self._pressed:
+            # 兜底：嵌入桌面的分层窗口偶尔收不到 Enter 事件，鼠标一动也把
+            # "抬起"补上（不按移动距离判定，纯视觉，不影响点击/拖动）。
+            if self._hover_t < 0.999:
+                self._animate_lift(1.0)
             edge = self._edge_at(self._mouse_pos(ev)) if self._draggable else ""
             self.setCursor(self._edge_cursor(edge))
             # 鼠标贴近边框 → 边框高亮，明确提示"这里可以缩放"
@@ -779,6 +861,9 @@ class IconWindow(QWidget):
             self._dragging = False
             self._mode = "none"
             self._resize_edge = ""
+            # 松手后鼠标如果还停在图标上，抬起效果接着回来（交互期间是压平的）
+            if self.underMouse():
+                self._animate_lift(1.0)
         ev.accept()
 
     def contextMenuEvent(self, ev) -> None:  # noqa: N802
@@ -798,6 +883,7 @@ class IconWindow(QWidget):
         if self._hover_edge:
             self._hover_edge = ""
             self._refresh()
+        self._animate_lift(0.0)      # 鼠标离开 → 缓缓落回原位
 
     # -- 绘制 ---------------------------------------------------------------
 
@@ -823,12 +909,14 @@ class IconWindow(QWidget):
             ))
         return points
 
-    def _base_shape_path(self, inset: float = 0.0) -> QPainterPath:
+    def _base_shape_path(self, inset: float = 0.0,
+                         box: QRect | None = None) -> QPainterPath:
         """未旋转的边框路径（绘制内容裁剪用；与 _shape_path 同一几何）。
 
         ``inset`` 只给描边用：路径向内缩，线宽才不会被窗口边界 / 遮罩切掉。
+        ``box`` 只给悬停抬起用：方框类图标把高度收掉几个像素画，宽高不变形。
         """
-        rect = self.rect()
+        rect = box if box is not None else self.rect()
         if self._shape == "ring_sector" and self._outer_radius > 0:
             return _rounded_polygon(
                 self._sector_points(inset), max(3.0, min(10.0, rect.width() / 40.0))
@@ -848,16 +936,16 @@ class IconWindow(QWidget):
         path.addRoundedRect(inner, radius, radius)
         return path
 
-    def _stroke_path(self, inset: float) -> QPainterPath:
+    def _stroke_path(self, inset: float, box: QRect | None = None) -> QPainterPath:
         """描边用路径：向内缩后套上同一旋转，整条线都落在遮罩内。"""
-        path = self._base_shape_path(inset)
+        path = self._base_shape_path(inset, box)
         transform = self._rotation_transform()
         if not transform.isIdentity():
             path = transform.map(path)
         return path
 
-    def _shape_path(self) -> QPainterPath:
-        path = self._base_shape_path()
+    def _shape_path(self, box: QRect | None = None) -> QPainterPath:
+        path = self._base_shape_path(0.0, box)
         # 边框与内容作为刚体一起旋转（含收缩），mask / 命中 / 绘制共用。
         transform = self._rotation_transform()
         if not transform.isIdentity():
@@ -873,9 +961,12 @@ class IconWindow(QWidget):
         polygon = self._shape_path().toFillPolygon()
         self.setMask(QRegion(QPolygon([QPoint(round(p.x()), round(p.y())) for p in polygon])))
 
-    def _content_rects(self) -> tuple[QRect, QRect]:
-        """返回图标区与文字区；圆环内容沿扇形半径方向放置。"""
-        rect = self.rect()
+    def _content_rects(self, box: QRect | None = None) -> tuple[QRect, QRect]:
+        """返回图标区与文字区；圆环内容沿扇形半径方向放置。
+
+        ``box`` 只给悬停抬起用（方框高度收掉几个像素），平时就是 ``self.rect()``。
+        """
+        rect = box if box is not None else self.rect()
         if self._shape == "center" and self._outer_radius > 0:
             r = self._outer_radius
             icon_side = max(8, int(r * 1.05))
@@ -941,13 +1032,33 @@ class IconWindow(QWidget):
             painter.end()
             return
 
-        path = self._shape_path()
+        # 悬停抬起：整块（边框 + 图标 + 文字）往上浮一点点。窗口几何一动不动
+        # —— 位置是用户亲手摆的，动窗口会让图标真的移位、还会在边缘反复触发
+        # 进入/离开。窗口高度就是边框高度，内容往上顶会被裁掉，所以做法是：
+        # 顶边钉住不动，把绘制框的高度收掉 lift，边框、图标、文字一起在这个
+        # 变矮的框里重新排 —— 底边上移、图标与文字整体上浮，宽高不变形。
+        lift = self._hover_lift_px()
+        frame_box = rect
+        if lift > 0.5 and self._shape == "rounded":
+            short_h = max(2, int(round(rect.height() - lift)))
+            frame_box = QRect(0, 0, rect.width(), short_h)
+        elif lift > 0.01:
+            # 圆环扇形 / 中心圆没有"方框"可收：按底边为基准整体缩一点再上移，
+            # 视觉效果一样是轻轻浮起，半径仍是圆的不会变扁。
+            w, h = float(rect.width()), float(rect.height())
+            scale = max(0.5, (h - lift) / h)
+            painter.translate(0.0, -lift)
+            painter.translate(w / 2.0, h)
+            painter.scale(scale, scale)
+            painter.translate(-w / 2.0, -h)
+
+        path = self._shape_path(frame_box)
         alpha = 0 if self._background_style == "transparent" else int(255 * self._background_opacity / 100)
         if alpha > 0:
             base = QColor(self._background_color)
             base.setAlpha(alpha)
             if self._background_style == "glass":
-                gradient = QLinearGradient(0, 0, 0, max(1, rect.height()))
+                gradient = QLinearGradient(0, 0, 0, max(1, frame_box.height()))
                 top = QColor(base)
                 top.setAlpha(min(255, alpha + 18))
                 bottom = QColor(base)
@@ -981,14 +1092,14 @@ class IconWindow(QWidget):
             pen = QPen(border)
             pen.setWidthF(HOVER_BORDER_WIDTH_PX)
             painter.setPen(pen)
-            painter.drawPath(self._stroke_path(HOVER_BORDER_WIDTH_PX / 2.0))
+            painter.drawPath(self._stroke_path(HOVER_BORDER_WIDTH_PX / 2.0, frame_box))
         else:
             width = BORDER_WIDTH_PX if transparent_bg else 1.0
             pen = QPen(border)
             pen.setWidthF(width)
             painter.setPen(pen)
             # 描边路径向内缩半个线宽：否则一半线宽被窗口边界/遮罩切掉，线条残缺
-            painter.drawPath(self._stroke_path(width / 2.0))
+            painter.drawPath(self._stroke_path(width / 2.0, frame_box))
 
         # 拖放收纳：文件悬停在这个图标上时整圈亮蓝，告诉用户"松手就收进这里"。
         # 无边框模式也照画——这是临时反馈，不是常驻边框。
@@ -996,9 +1107,9 @@ class IconWindow(QWidget):
             accent = QPen(QColor(DROP_ACCENT_COLOR))
             accent.setWidthF(HOVER_BORDER_WIDTH_PX + 1.5)
             painter.setPen(accent)
-            painter.drawPath(self._stroke_path((HOVER_BORDER_WIDTH_PX + 1.5) / 2.0))
+            painter.drawPath(self._stroke_path((HOVER_BORDER_WIDTH_PX + 1.5) / 2.0, frame_box))
 
-        icon_area, label_rect = self._content_rects()
+        icon_area, label_rect = self._content_rects(frame_box)
         bg = self._background_color
         luminance = (0.299 * bg.red() + 0.587 * bg.green() + 0.114 * bg.blue()) / 255.0
         text_color = QColor(32, 38, 48) if luminance > 0.62 else QColor(245, 247, 250)
@@ -1013,7 +1124,7 @@ class IconWindow(QWidget):
             painter.setTransform(transform, combine=True)
         # 图标可以被"图标大小"放大到比边框还大：超出边框的部分直接裁掉，
         # 边框尺寸不受影响（裁剪路径与边框同一几何、同一旋转）。
-        painter.setClipPath(self._base_shape_path())
+        painter.setClipPath(self._base_shape_path(0.0, frame_box))
         if not self._pixmap.isNull() and icon_area.width() > 0 and icon_area.height() > 0:
             # 内容盒子固定为"图标大小"那一格正方形（居中于图标区），与边框无关：
             # 拖边框放大缩小只动边框，图标本体尺寸不变，装不下就被上面的裁剪切掉。

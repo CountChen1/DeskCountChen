@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import logging
 
-from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QDialog,
@@ -82,7 +82,7 @@ QScrollArea { background: transparent; border: none; }
 
 
 class IconStylePicker(QDialog):
-    """风格选择浮窗：八套风格，每套按各自覆盖的分类出图（老五套 12 张，新三套 7 张）。"""
+    """风格选择浮窗：八套风格，每套就是一面图墙（张数各套不同，跟分类名无关）。"""
 
     #: 用户单击了某张图：参数是该图片的绝对路径
     picked = Signal(str)
@@ -99,8 +99,7 @@ class IconStylePicker(QDialog):
         self.setFixedWidth(PANEL_WIDTH)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, False)
 
-        self._cat_label = str(cat_label or "")
-        self._current_slug = preset_icons.slug_for_label(self._cat_label)
+        self._cat_label = str(cat_label or "")  # 只用于日志，不参与任何匹配
         self._style = preset_icons.STYLE_IDS[0] if preset_icons.STYLE_IDS else ""
         self._style_buttons: dict[str, QPushButton] = {}
         self._thumb_buttons: list[QToolButton] = []
@@ -119,7 +118,7 @@ class IconStylePicker(QDialog):
         title = QLabel("风格选择")
         title.setObjectName("picker_title")
         title_row.addWidget(title)
-        hint = QLabel("单击图片直接换成这个图标")
+        hint = QLabel("随便挑一张，单击即换")
         hint.setObjectName("picker_hint")
         title_row.addWidget(hint)
         title_row.addStretch(1)
@@ -156,6 +155,7 @@ class IconStylePicker(QDialog):
         self._scroll = scroll
         body.addWidget(scroll)
 
+        self._grid_h = self._grid_height()  # 记下当前图片区高度，切风格时算差值
         self._rebuild_grid()
 
     # -- 对外 ---------------------------------------------------------------
@@ -195,23 +195,36 @@ class IconStylePicker(QDialog):
     # -- 内部 ---------------------------------------------------------------
 
     def _grid_height(self) -> int:
-        """图片区高度：按**当前风格实际有几张图**算行数（每套覆盖张数不再固定）。"""
+        """图片区高度：按**当前这套实际有几张图**算行数（各套张数不固定）。"""
         count = len(preset_icons.icons_in_style(self._style))
         rows = max(1, (count + GRID_COLUMNS - 1) // GRID_COLUMNS)
-        cell = THUMB_PX + 26  # 图 + 分类名
+        cell = THUMB_PX + 10  # 只有图，没有文字
         return rows * cell + (rows - 1) * 6 + 4
 
     def _apply_grid_height(self) -> None:
-        """换风格后图片区张数可能变（12 → 7），高度跟着重算并让浮窗收紧。"""
+        """换风格后图片张数可能变（12 ↔ 7），高度跟着重算并让浮窗收紧。
+
+        ``sizeHint`` 要等一次布局事件才刷新，当场 adjustSize 会拿到旧高度
+        （窗口"慢一拍"，先大后小）。所以先定死图片区高度，再排一帧后按刷新过的
+        sizeHint 精确收窗口。
+        """
         scroll = getattr(self, "_scroll", None)
         if scroll is None:
             return
-        scroll.setFixedHeight(self._grid_height())
+        new_h = self._grid_height()
+        self._grid_h = new_h
+        scroll.setFixedHeight(new_h)
         if self.isVisible():
-            self.adjustSize()
+            QTimer.singleShot(16, self._fit_to_hint)
+
+    def _fit_to_hint(self) -> None:
+        """等布局刷新后再收窗口（窗口固定宽度、不可缩放，不会跟用户抢尺寸）。"""
+        if not self.isVisible():
+            return
+        self.adjustSize()
 
     def _rebuild_grid(self) -> None:
-        """按当前风格重排图片区。"""
+        """按当前风格重排图片区：就是一面图墙，不带任何分类含义。"""
         while self._grid.count():
             item = self._grid.takeAt(0)
             widget = item.widget()
@@ -219,38 +232,21 @@ class IconStylePicker(QDialog):
                 widget.deleteLater()
         self._thumb_buttons = []
 
-        for pos, (slug, name, path) in enumerate(preset_icons.icons_in_style(self._style)):
-            cell = QWidget()
-            cell_layout = QVBoxLayout(cell)
-            cell_layout.setContentsMargins(0, 0, 0, 0)
-            cell_layout.setSpacing(2)
-
+        for pos, (_name, path) in enumerate(preset_icons.icons_in_style(self._style)):
             btn = QToolButton()
             btn.setIcon(QIcon(QPixmap(str(path))))
             btn.setIconSize(QSize(THUMB_PX, THUMB_PX))
             btn.setFixedSize(QSize(THUMB_PX + 8, THUMB_PX + 8))
-            caption = name
-            if self._current_slug is not None and slug == self._current_slug:
-                btn.setProperty("current", "true")
-                caption = f"{name}（本类）"
-            btn.setToolTip(f"{caption} · {preset_icons.STYLE_NAMES.get(self._style, '')}\n单击立即换图标")
+            btn.setToolTip(f"{preset_icons.STYLE_NAMES.get(self._style, '')} · 单击立即换图标")
             btn.clicked.connect(lambda _checked=False, p=str(path): self._on_pick(p))
             self._thumb_buttons.append(btn)
-
-            label = QLabel(caption)
-            label.setObjectName("thumb_caption")
-            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-            cell_layout.addWidget(btn, 0, Qt.AlignmentFlag.AlignHCenter)
-            cell_layout.addWidget(label, 0, Qt.AlignmentFlag.AlignHCenter)
-            self._grid.addWidget(cell, pos // GRID_COLUMNS, pos % GRID_COLUMNS)
+            self._grid.addWidget(btn, pos // GRID_COLUMNS, pos % GRID_COLUMNS)
 
         self._grid.setRowStretch(self._grid.rowCount(), 1)
 
     def _on_pick(self, path: str) -> None:
         logger.info("风格图标被选中: %s（当前分类 %s）", path, self._cat_label or "-")
         self.picked.emit(path)
-
     def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         if event.key() == Qt.Key.Key_Escape:
             self.close()

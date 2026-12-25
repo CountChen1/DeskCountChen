@@ -194,7 +194,7 @@ def extra_data() -> list[str]:
     else:
         log.warning("找不到 Qt 中文翻译 %s（PySide6/translations），对话框将是英文", name)
 
-    # 内置"风格图标"素材（右键设置 → 风格选择）：12 类 × 5 套，只读随包携带
+    # 内置"风格图标"素材（右键设置 → 风格选择）：8 套，只读随包携带
     presets = PROJECT_ROOT / "icon_presets"
     if presets.is_dir():
         count = len(list(presets.rglob("*.png")))

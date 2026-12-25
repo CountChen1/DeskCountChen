@@ -1,9 +1,10 @@
-"""抽屉面板右下角「面板设置」按钮：布局位置 + 点击后拉起该分类的设置浮窗。
+"""抽屉面板右下角「面板设置」按钮：布局位置 + 点击后弹出面板设置对话框。
 
 覆盖：
 1. 按钮存在，而且就在「打开此文件夹」左边、同一行；
 2. 点击只发 ``settings_requested``，不顺手打开文件夹；
-3. 控制器收到信号后：先关面板，稍后调 ``open_icon_settings``（只调一次）。
+3. 控制器收到信号后：先关面板，稍后调 ``apply_settings``（面板设置对话框），
+   **不是** ``open_icon_settings``（那是右键图标的图标设置）。
 """
 
 from __future__ import annotations
@@ -76,11 +77,13 @@ class ControllerPanelSettingsTests(unittest.TestCase):
         controller._save_timer.stop()  # noqa: SLF001
         controller.deleteLater()
 
-    def test_closes_panel_then_opens_icon_settings(self) -> None:
+    def test_closes_panel_then_opens_panel_settings_dialog(self) -> None:
+        """按钮要开的是「面板设置」（SettingsDialog），不是图标设置浮窗。"""
         controller = self._controller()
         called: list[str] = []
         closed: list[bool] = []
-        with mock.patch.object(controller, "open_icon_settings", side_effect=called.append), \
+        with mock.patch.object(controller, "apply_settings", side_effect=called.append), \
+                mock.patch.object(controller, "open_icon_settings") as icon_settings, \
                 mock.patch.object(controller, "close_panel",
                                   side_effect=lambda: closed.append(True)):
             controller._on_panel_settings_requested("cat_study")  # noqa: SLF001
@@ -88,11 +91,12 @@ class ControllerPanelSettingsTests(unittest.TestCase):
             self.assertEqual(called, [], "关面板后要等一小会儿再弹设置，不能同步弹")
             pump(0.25)
         self.assertEqual(called, ["cat_study"])
+        icon_settings.assert_not_called()
         self.assertEqual(closed, [True], "只关一次面板")
 
     def test_empty_cat_id_is_ignored(self) -> None:
         controller = self._controller()
-        with mock.patch.object(controller, "open_icon_settings") as opened, \
+        with mock.patch.object(controller, "apply_settings") as opened, \
                 mock.patch.object(controller, "close_panel") as closed:
             controller._on_panel_settings_requested("")  # noqa: SLF001
             pump(0.2)

@@ -1139,17 +1139,18 @@ class AppController(QObject):
             QTimer.singleShot(0, lambda p=target: self._do_launch(p))
 
     def _on_panel_settings_requested(self, cat_id: str) -> None:
-        """面板右下角「面板设置」：关掉抽屉，再把该分类的设置浮窗拉起来。
+        """面板右下角「面板设置」：关掉抽屉，再弹出该分类的**面板设置对话框**。
 
-        先关面板（它常驻置顶，留着会挡住设置浮窗），延 60ms 等它隐完再弹设置，
-        避免两窗口在同一帧里抢焦点。
+        跟托盘「面板设置 ▸」同一个入口（面板宽高 / 圆角 / 背景 / 透明度 / 弹出位置 /
+        材质），不是图标那套设置浮窗。先关抽屉再弹：对话框是模态的，留着置顶面板
+        会把它压在下面。
         """
         cid = str(cat_id or "")
         if not cid:
             return
         logger.info("面板设置被点击: %s", cid)
         self.close_panel()
-        QTimer.singleShot(60, lambda c=cid: self.open_icon_settings(c))
+        QTimer.singleShot(60, lambda c=cid: self.apply_settings(c))
 
     def _on_panel_resized(self, cat_id: str, w: int, h: int) -> None:
         cat = self.cfg.find(cat_id)

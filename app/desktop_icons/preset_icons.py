@@ -11,9 +11,9 @@
 ``_internal``）里取。
 
 两批素材：
-- 老的五套（neon / clay / flat / pixel / sticker）：各 12 张，384×384 PNG；
-- 新加的三套（soft / night / outline，来自用户的 DesktopIconPack）：各 7 张，
-  256×256 PNG。
+- 老的一套（neon / clay / flat / pixel / sticker）：各 12 张，384×384 PNG；
+- 新换的 DesktopIconPack（soft / night / outline）：各 12 张，256×256 PNG，
+  文件名统一成 01.png … 12.png（不带分类语义，谁都能随便用）。
 
 每套张数不要求一样，:func:`icons_in_style` 按实际存在的文件返回。
 """

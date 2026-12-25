@@ -3,7 +3,7 @@
 素材只是一堆可挑的图，**不跟分类名绑定**（用户的分类名字是自己取的，图标想用哪张用哪张）。
 
 覆盖：
-1. 素材：8 套风格，老五套各 12 张、新加三套各 7 张，合计 81 张；
+1. 素材：8 套风格各 12 张，合计 96 张；
 2. 尺寸与透明通道：老素材 384×384、新图标包 256×256；
 3. 浮窗：8 个风格按钮、按当前这套实际张数出图、切风格重建并收缩高度、
    **没有任何"本类"标记或分类名对应**、单击发路径；
@@ -31,7 +31,7 @@ from tests.test_desktop_icons_layout import Cat, _config, _slot  # noqa: E402
 
 PRESET_ROOT = Path(__file__).resolve().parents[1] / "icon_presets"
 
-#: 老五套各 12 张（384×384）；新加的 DesktopIconPack 三套各 7 张（256×256）
+#: 老五套各 12 张（384×384）；新换的 DesktopIconPack 三套也是各 12 张（256×256）
 LEGACY_STYLES = ("neon", "clay", "flat", "pixel", "sticker")
 NEW_STYLES = ("soft", "night", "outline")
 
@@ -44,14 +44,12 @@ class PresetAssetTests(unittest.TestCase):
             self.assertTrue(preset_icons.icons_in_style(style), f"{name} 一张图都没有")
 
     def test_counts(self) -> None:
-        for style in LEGACY_STYLES:
+        for style in LEGACY_STYLES + NEW_STYLES:
             self.assertEqual(len(preset_icons.icons_in_style(style)), 12, style)
-        for style in NEW_STYLES:
-            self.assertEqual(len(preset_icons.icons_in_style(style)), 7, style)
 
     def test_total_count(self) -> None:
         total = len(list(PRESET_ROOT.rglob("*.png")))
-        self.assertEqual(total, 5 * 12 + 3 * 7)
+        self.assertEqual(total, 8 * 12)
 
     def test_legacy_png_is_square_and_has_alpha(self) -> None:
         image = QImage(str(preset_icons.icons_in_style("neon")[0][1]))
@@ -118,7 +116,7 @@ class StylePickerTests(unittest.TestCase):
         picker = self._picker()
         self.assertEqual(len(picker.thumbs()), len(preset_icons.icons_in_style(picker.style())))
         picker.set_style("soft")
-        self.assertEqual(len(picker.thumbs()), 7)
+        self.assertEqual(len(picker.thumbs()), 12)
 
     def test_switch_style_rebuilds_grid(self) -> None:
         picker = self._picker()
@@ -128,12 +126,13 @@ class StylePickerTests(unittest.TestCase):
         self.assertFalse(picker._style_buttons["neon"].isChecked())  # noqa: SLF001
         self.assertEqual(len(picker.thumbs()), 12)
 
-    def test_switch_to_new_pack_shrinks_grid(self) -> None:
+    def test_switch_keeps_height_when_counts_match(self) -> None:
+        """八套现在都是 12 张，切风格不该再撑高或收缩（避免窗口跳一下）。"""
         picker = self._picker()
         tall = picker._scroll.height()  # noqa: SLF001
         picker.set_style("outline")
-        self.assertEqual(len(picker.thumbs()), 7)
-        self.assertLess(picker._scroll.height(), tall, "7 张图应当比 12 张图矮")  # noqa: SLF001
+        self.assertEqual(len(picker.thumbs()), 12)
+        self.assertEqual(picker._scroll.height(), tall)  # noqa: SLF001
 
     def test_click_emits_preset_path(self) -> None:
         received: list[str] = []

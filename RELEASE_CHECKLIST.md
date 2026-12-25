@@ -7,24 +7,24 @@
 - [ ] `app/__init__.py::__version__` 已顺延（绝不复用已发布过的版本号，绝不覆盖旧 Release 的包）。
 - [ ] `DeskCountChen.exe --version` 的构建指纹是最新提交，不是上一版。
 
-## 2. 必做：不要打包"退出诊断"
+## 2. 退出诊断 / 看门狗：已在 3.5.11 整体移除（无需再排除）
 
-`app/exit_diag.py` 是**本地排查工具**，它会收集本机路径、Windows 事件日志
-（Application Error 1000）、`crash.log` 尾部，并写 `last_exit.json` /
-`last_exit.txt`。这些不该出现在公开发布包里。
+历史原因：程序早期反复"自己不见了"，加过 `app/exit_diag.py`（收集本机路径、
+Windows 事件日志、写 `last_exit.json`）和 `app/watchdog.py`（`--watchdog`
+独立进程自动重启主进程）。这类东西不该随公开包发出去，所以以前的清单要求
+发版时用 `--public` 关掉。
 
-做法（二选一，推荐第一种）：
+3.5.11 起两套代码**已从仓库删除**（用户确认问题不再复现，要求卸载），
+`main.py` 里不再有 `--watchdog` / `--exit-report` 参数，也不再写
+`exit_state.json` / `last_exit.json` / `crash_loop.log`。因此：
 
-- [ ] `tools/build_dist.py --public` 打包 —— 会把 `build_info.PUBLIC_RELEASE = True`
-      写进构建指纹，`exit_diag.enabled()` 自动返回 False，整套采集逻辑不启动；
-- [ ] 或者把 `app/exit_diag.py` 顶部 `ENABLED = True` 改成 `False` 后再打包。
+- [ ] 不需要 `--public` 也能直接发；`--public` 参数仍然保留（只是把
+      `build_info.PUBLIC_RELEASE = True` 写进构建指纹，不再影响任何功能）。
+- [ ] 打完可顺手确认：新装环境 `.logs\` 里只有 `app.log` / `crash.log`，
+      没有 `exit_state.json` / `last_exit.json` / `watchdog.log`。
 
-打完必须确认：
-
-- [ ] 新装环境里跑起来后，数据目录 `.logs\` **不出现** `exit_state.json` / `last_exit.json`。
-- [ ] `DeskCountChen.exe --exit-report` 输出"没有非正常退出记录"或直接不出文件。
-
-> 看门狗（`app/watchdog.py`，`--watchdog`）是**正式功能**，正常打包，不需要排除。
+> 以后如果再出现"程序自己退出"，需要重新搬回诊断能力：从 `v3.5.10` 那个 tag
+> 或本地备份里取回 `app/exit_diag.py`、`app/watchdog.py` 与 `main.py` 对应分支。
 
 ## 3. 隐私审计（打 zip 之前）
 

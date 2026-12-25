@@ -8,10 +8,13 @@
 - ``--console``：带控制台窗口**真实运行**（日志同时进 stderr，便于实机排查）；
 - ``--selfcheck``：仅做基础设施自检，打印"基础设施就绪"后退出（不碰互斥量）；
 - ``--version``：打印产品名 + 版本 + 构建指纹后退出（零副作用，用于验真伪）。
-- ``--watchdog --watchdog-parent <pid>``：以看门狗身份运行（由主实例自动派出），
-  盯住主进程，非正常退出时把它拉回来；3 分钟内连崩 3 次则停手并写 crash_loop.log；
-- ``--exit-report``：打印上一份"非正常退出"的证据（app.log/crash.log 尾部、
-  Windows 错误事件、转储路径）；没有 stdout 时写成同名 .txt。
+
+v3.5.11：**卸掉退出诊断与看门狗**。程序前几版反复"自己不见了"，为定位它加过
+两样东西：``--watchdog`` 独立进程自动把主进程拉回来、``--exit-report`` 采集
+"上次非正常退出"的证据（exit_state.json / last_exit.json）。问题已经修掉、
+连续多日没再复现，用户要求卸载，故一并移除：现在程序就是单进程，退出就是退出，
+不再自动重启、也不再写任何诊断账本。留下的只有普通运行日志 ``app.log`` 和
+``crash.log``（faulthandler 的真崩溃堆栈，纯本地追加，不碰别的进程）。
 
 v1.2 关键变化（桌面图标改为 Windows 真实 .lnk 快捷方式）：
 - 快捷方式的目标就是 ``pythonw.exe main.py --open <分类目录名>``，
@@ -34,19 +37,16 @@ import os
 import sys
 from logging.handlers import RotatingFileHandler
 
-from PySide6.QtCore import QTimer
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from app import brand, exit_diag, job_guard, paths, single_instance, watchdog
+from app import brand, job_guard, paths, single_instance
 from app.config import DRAG_THRESHOLD_PX, AppConfig
 from app.i18n import install_qt_translator
 from app.win32 import window_ops
 
 LOG_MAX_BYTES = 512 * 1024
 LOG_BACKUP_COUNT = 2
-# 稳定运行多久算"不是崩溃循环"（毫秒）：到点清空看门狗的重启计数
-HEALTHY_UPTIME_MS = 60_000
 # 版本号唯一来源 = app/__init__.py::__version__（经 brand 投影），不再另写字面量
 APP_VERSION = brand.VERSION
 
@@ -106,51 +106,6 @@ def _install_crash_handlers() -> None:
 _OPEN_FILES: list = []
 
 
-def _analyze_exit(previous_run: dict) -> None:
-    """采集"上次非正常退出"的证据并写 last_exit.json（异常一律吞掉）。"""
-    logger = logging.getLogger("exit_diag")
-    try:
-        path = exit_diag.analyze_previous(previous_run)
-        logger.warning("检测到上次非正常退出：%s（证据: %s）", exit_diag.summary(), path)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("退出证据采集失败: %s", exc)
-
-
-def _mark_clean(reason: str) -> None:
-    """把退出状态标成正常（只在"本进程确实正常收尾"时调用）。"""
-    if not exit_diag.enabled():
-        return
-    try:
-        exit_diag.mark_clean_exit(reason)
-    except Exception as exc:  # noqa: BLE001 - 诊断失败绝不影响主流程
-        logging.getLogger("exit_diag").warning("标记正常退出失败: %s", exc)
-
-
-def _print_exit_report() -> int:
-    """``--exit-report``：打印上一份非正常退出的证据。
-
-    windowed exe 从资源管理器启动时没有可用 stdout，print 会抛 OSError；
-    这种情况下把报告写成同名 .txt，让排查的人直接打开看。
-    """
-    text = exit_diag.report_text()
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
-    except Exception:  # noqa: BLE001 - 某些宿主没有 reconfigure
-        pass
-    try:
-        print(text)
-        sys.stdout.flush()
-        return 0
-    except OSError:
-        try:
-            fallback = exit_diag.report_path().with_suffix(".txt")
-            fallback.parent.mkdir(parents=True, exist_ok=True)
-            fallback.write_text(text, encoding="utf-8")
-        except OSError:
-            return 1
-        return 0
-
-
 def _apply_data_root() -> None:
     """读取 ``app.data_root`` 并注入 paths（失败一律回落默认 APP_DIR）。
 
@@ -184,13 +139,6 @@ def main(argv: list[str]) -> int:
     # 这样已有实例在跑时也能自检）。
     selfcheck = "--selfcheck" in argv
     paths.ensure_base_dirs()
-
-    # 看门狗是最早分流的一条：它不需要 Qt、不需要单实例互斥量，只要一个 pid 去盯。
-    if watchdog.is_watchdog_invocation(argv):
-        return watchdog.run_watchdog(argv)
-
-    if "--exit-report" in argv:
-        return _print_exit_report()
 
     _init_logging(console)
     _install_crash_handlers()
@@ -256,17 +204,7 @@ def main(argv: list[str]) -> int:
         # 带控制台运行：日志同时输出到 stderr，便于在真实桌面上排查
         logger.info("%s %s 以控制台模式启动", brand.PRODUCT_NAME, APP_VERSION)
 
-    # 走到这里说明本进程就是"真正在跑的那个实例"，退出状态文件归它管。
-    # 上一份若没收尾（clean=False）= 上次非正常退出：先记账，开工 3 秒后再收证据
-    # （不能挡住启动，用户双击图标是为了立刻看到面板）。
-    # 第二实例（双击图标唤醒）在上面的互斥量分支就返回了，绝不会覆盖这份状态。
-    previous_run = None
-    if exit_diag.enabled():
-        try:
-            previous_run = exit_diag.mark_start(APP_VERSION, brand.version_line())
-        except Exception as exc:  # noqa: BLE001 - 诊断失败绝不影响启动
-            logger.warning("退出诊断打点失败: %s", exc)
-
+    # 走到这里说明本进程就是"真正在跑的那个实例"。
     from app.controller import AppController
 
     controller = AppController(app)
@@ -279,23 +217,6 @@ def main(argv: list[str]) -> int:
     if open_dir:
         # 本进程就是由 .lnk 拉起的第一个实例：直接打开对应分类
         controller.open_panel_for_dir(open_dir, cursor.x(), cursor.y())
-
-    # 派一个独立看门狗盯住本进程：崩了/被强杀就拉回来，正常退出就不管。
-    # 必须放在拿到单实例互斥量之后 —— 只有"真正在跑的那个实例"才需要一个看门狗。
-    if not console:
-        if watchdog.spawn_for_current_process():
-            logger.info("已派出看门狗进程（独立于本进程树）")
-            # 稳定跑满 60 秒就把"最近重启次数"清零：避免几次互不相干的偶发崩溃
-            # 攒成一次误判的"崩溃循环"，导致以后不再自动拉起。
-            QTimer.singleShot(HEALTHY_UPTIME_MS, watchdog.mark_healthy)
-        else:
-            logger.warning("看门狗派出失败：本次异常退出后不会自动重启")
-
-    if exit_diag.enabled():
-        app.aboutToQuit.connect(lambda: _mark_clean("app.quit"))
-        if previous_run is not None:
-            # 延后 3 秒再采集证据（wevtutil / 转储扫描都慢，不能挡启动）
-            QTimer.singleShot(3000, lambda prev=previous_run: _analyze_exit(prev))
 
     ret = app.exec()
     # 明确留一条"正常退出"的记录：日志里只有"启动完成"却没有任何退出行 = 被外部强杀

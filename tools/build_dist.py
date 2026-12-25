@@ -88,9 +88,9 @@ def git_commit() -> str:
 def write_build_info(public: bool = False) -> None:
     """生成 app/build_info.py（gitignored），供 app.brand 读取构建指纹。
 
-    ``public=True``（``--public``）会额外写 ``PUBLIC_RELEASE = True``，
-    用于关掉只在本地排查用的退出诊断（app/exit_diag.py），避免把本机路径与
-    事件日志收集逻辑随公开发布版带出去。
+    ``public=True``（``--public``）会额外写 ``PUBLIC_RELEASE = True``。自 3.5.11
+    起退出诊断（app/exit_diag.py）与看门狗（app/watchdog.py）已整体移除，这个
+    标记不再影响任何功能，只作为"这是公开发布包"的构建指纹保留。
     """
     commit = git_commit()
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M")

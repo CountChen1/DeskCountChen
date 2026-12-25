@@ -1,12 +1,12 @@
-"""设置对话框：单个分类的皮肤设置（改动只影响该分类）。
+"""设置对话框：单个分类的**面板**设置（改动只影响该分类）。
 
 可调项（均为分类独立外观）：
-显示文字 / 图标尺寸 48–128 / 图标图片 / 面板宽高 / 圆角 0–24 /
-背景色 / 透明度 0–100 / 弹出位置模式（贴合鼠标落点 / 屏幕居中）。
+显示文字 / 面板宽高 / 圆角 0–24 / 背景色 / 透明度 0–100 /
+弹出位置模式（贴合鼠标落点 / 屏幕居中）/ 面板材质（毛玻璃 / 纯色）。
 
-v1.2 说明：桌面分类图标已改为真实的 Windows 快捷方式（.lnk），它在桌面上
-显示多大由 Windows（视图尺寸 + DPI）决定。"图标尺寸"只决定本分类 ICO 源图的
-清晰度档位，不影响桌面图标的实际像素大小。
+v3.5.7 说明：**图标尺寸、图标图片这两项已经从本对话框移除**——它们在
+「图标设置」浮窗里已经有，两处都能改容易改乱。本对话框现在只管面板本身，
+打开、点确定都不会碰分类的 icon_px / image。
 """
 
 from __future__ import annotations
@@ -20,7 +20,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
-    QFileDialog,
     QFormLayout,
     QHBoxLayout,
     QLabel,
@@ -35,8 +34,6 @@ from app.config import (
     MATERIAL_BLUR,
     MATERIAL_SOLID,
     CategoryConfig,
-    ICON_PX_MAX,
-    ICON_PX_MIN,
     LABEL_MAX_CHARS,
     MIN_PANEL_H,
     MIN_PANEL_W,
@@ -52,7 +49,6 @@ from app.config import (
 
 logger = logging.getLogger(__name__)
 
-IMAGE_FILTER = "图片 (*.png *.ico *.jpg *.jpeg *.bmp *.gif)"
 APPLY_ALL_FEEDBACK_MS = 2000     # 按钮文案"已应用到 N 个分类"的停留时长
 INVALID_FILENAME_CHARS = '\\/:*?"<>|'
 
@@ -147,26 +143,7 @@ class SettingsDialog(QDialog):
         self.ed_label = QLineEdit(self.cat.label)
         self.ed_label.setMaxLength(LABEL_MAX_CHARS)
 
-        self.sp_icon_px = QSpinBox()
-        self.sp_icon_px.setRange(ICON_PX_MIN, ICON_PX_MAX)
-        self.sp_icon_px.setValue(self.cat.icon_px)
-        self.sp_icon_px.setSuffix(" px")
-        self.sp_icon_px.setToolTip(
-            "桌面图标的实际大小由 Windows 决定（视图尺寸 + DPI）；\n"
-            "此值只决定本分类 ICO 源图的清晰度档位。"
-        )
-
-        self.ed_image = QLineEdit(self.cat.image)
-        self.ed_image.setPlaceholderText("（空 = 使用内置默认图标）")
-        btn_browse = QPushButton("浏览…")
-        btn_browse.clicked.connect(self._on_browse_image)
-        btn_clear = QPushButton("恢复默认")
-        btn_clear.clicked.connect(self.ed_image.clear)
-        image_row = QHBoxLayout()
-        image_row.addWidget(self.ed_image, 1)
-        image_row.addWidget(btn_browse)
-        image_row.addWidget(btn_clear)
-
+        # 图标尺寸 / 图标图片：已移到「图标设置」浮窗，这里不再提供，也不改 cat 的对应字段
         self.sp_panel_w = QSpinBox()
         self.sp_panel_w.setRange(MIN_PANEL_W, 4000)
         self.sp_panel_w.setSingleStep(10)
@@ -215,8 +192,6 @@ class SettingsDialog(QDialog):
 
         form = QFormLayout()
         form.addRow("显示文字：", self.ed_label)
-        form.addRow("图标尺寸：", self.sp_icon_px)
-        form.addRow("图标图片：", image_row)
         form.addRow("面板宽度：", self.sp_panel_w)
         form.addRow("面板高度：", self.sp_panel_h)
         form.addRow("面板圆角：", self.sp_radius)
@@ -281,11 +256,6 @@ class SettingsDialog(QDialog):
 
     # -- 交互 ----------------------------------------------------------------
 
-    def _on_browse_image(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "选择分类图标图片", "", IMAGE_FILTER)
-        if path:
-            self.ed_image.setText(path)
-
     def _on_pick_color(self) -> None:
         color = QColorDialog.getColor(QColor(self._bg_color), self, "选择面板背景色")
         if color.isValid():
@@ -321,7 +291,8 @@ class SettingsDialog(QDialog):
         cat = self.cat
         label = self.ed_label.text().strip()
         cat.label = (label or cat.label)[:LABEL_MAX_CHARS]
-        cat.icon_px = self.sp_icon_px.value()
+        # icon_px 与 image **不动**：它们归「图标设置」浮窗管，这里碰一下就会把
+        # 图标设置里的选择冲掉（用户明确要求两处不重叠）。
         cat.panel_w = self.sp_panel_w.value()
         cat.panel_h = self.sp_panel_h.value()
         cat.radius = self.sp_radius.value()
@@ -329,14 +300,9 @@ class SettingsDialog(QDialog):
         cat.opacity = self.sl_opacity.value()
         cat.position_mode = self.cmb_position.currentData() or "anchor"
         cat.material = self.cmb_material.currentData() or MATERIAL_BLUR
-
-        image = self.ed_image.text().strip()
-        if image:
-            self._image_source = image
-            self._image_cleared = False
-        else:
-            self._image_source = ""
-            self._image_cleared = True
+        # 永远"不改图标图片"：controller 拿到这两个值后什么都不做
+        self._image_source = ""
+        self._image_cleared = False
         cat.sanitize()
 
     def _on_apply_all(self) -> None:

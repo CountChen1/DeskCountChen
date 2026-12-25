@@ -22,6 +22,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app import paths  # noqa: E402
+from PySide6.QtWidgets import QLabel, QPushButton  # noqa: E402
 from tests.qt_support import qt_app  # noqa: E402
 
 
@@ -241,6 +242,51 @@ class SettingsDialogThemeTests(unittest.TestCase):
         before = dlg.cat.panel_w
         dlg.sp_panel_w.setValue(before + 30)   # 没注入回调：不该抛，也不写 cat
         self.assertEqual(dlg.cat.panel_w, before)
+
+    def test_icon_size_and_image_rows_are_gone(self) -> None:
+        """图标尺寸 / 图标图片已从面板设置里移除：控件不存在，表单里也没有这两行。"""
+        dlg = self._dialog()
+        self.assertFalse(hasattr(dlg, "sp_icon_px"), "面板设置不该再有图标尺寸")
+        self.assertFalse(hasattr(dlg, "ed_image"), "面板设置不该再有图标图片")
+        labels: list[str] = []
+        for lab in dlg.findChildren(QLabel):
+            labels.append(lab.text())
+        for lab in dlg.findChildren(QPushButton):
+            labels.append(lab.text())
+        joined = " ".join(labels)
+        self.assertNotIn("图标尺寸", joined)
+        self.assertNotIn("图标图片", joined)
+
+    def test_accept_leaves_icon_px_and_image_untouched(self) -> None:
+        """点确定只改面板外观，图标尺寸/图标图片必须原样（这两项归图标设置管）。"""
+        from app.windows.settings_dialog import SettingsDialog
+        from tests.test_panel_appearance import make_cat
+
+        cat = make_cat(icon_px=96, image=r"E:\icons\old.png")
+        dlg = SettingsDialog(cat)
+        self.addCleanup(dlg.deleteLater)
+        # 只动面板项
+        dlg.sp_panel_w.setValue(cat.panel_w + 40)
+        dlg.sp_radius.setValue(4)
+        dlg.cmb_material.setCurrentIndex(1)
+        dlg._on_accept()  # noqa: SLF001
+        self.assertEqual(cat.icon_px, 96, "面板设置不许改图标尺寸")
+        self.assertEqual(cat.image, r"E:\icons\old.png", "面板设置不许改图标图片")
+        self.assertEqual(dlg.image_source, "", "没选新图就不能报新图")
+        self.assertFalse(dlg.image_cleared, "不能误报'恢复默认图标'")
+
+    def test_preview_does_not_touch_icon_fields(self) -> None:
+        from app.windows.settings_dialog import SettingsDialog
+        from tests.test_panel_appearance import make_cat
+
+        cat = make_cat(icon_px=64, image=r"E:\icons\old.png")
+        dlg = SettingsDialog(cat)
+        self.addCleanup(dlg.deleteLater)
+        dlg.preview_handler = lambda _cat: None
+        dlg.sp_panel_h.setValue(cat.panel_h + 20)
+        dlg.cmb_position.setCurrentIndex(1)
+        self.assertEqual(cat.icon_px, 64)
+        self.assertEqual(cat.image, r"E:\icons\old.png")
 
     def test_cancel_restore_helper(self) -> None:
         from app.controller import _appearance_snapshot, _restore_appearance

@@ -499,5 +499,51 @@ class ClickSelectedStateTests(unittest.TestCase):
             pw.deleteLater()
 
 
+class PanelBottomButtonsTests(unittest.TestCase):
+    """面板右下角两个按钮：面板设置（左）+ 打开此文件夹（右）。"""
+
+    def _panel(self):
+        from PySide6.QtWidgets import QPushButton
+
+        qt_app()  # 没有 QApplication 直接构造 QWidget 会让 Qt 直接 abort
+        cat = make_cat()
+        pw = PanelWindow(cat, 48, StubIcons())
+        self.addCleanup(pw.deleteLater)
+        # 不 show()：offscreen 下真显示面板会触发桌面宿主相关路径，这里只要布局几何
+        pw.resize(320, 240)
+        layout = pw.layout()
+        if layout is not None:
+            layout.activate()
+        folder = [b for b in pw.findChildren(QPushButton) if "打开此文件夹" in b.text()]
+        settings = [b for b in pw.findChildren(QPushButton) if b.text() == "面板设置"]
+        return pw, folder, settings
+
+    def test_both_buttons_exist(self) -> None:
+        _pw, folder, settings = self._panel()
+        self.assertEqual(len(folder), 1)
+        self.assertEqual(len(settings), 1, "右下角应当有「面板设置」按钮")
+
+    def test_settings_sits_left_of_open_folder(self) -> None:
+        pw, folder, settings = self._panel()
+        f, s = folder[0].geometry(), settings[0].geometry()
+        self.assertLess(s.right(), f.left(), "面板设置应当在打开此文件夹左边")
+        self.assertEqual(s.top(), f.top(), "两个按钮应当在同一行")
+        self.assertGreater(f.top(), pw.height() * 0.6, "两按钮都应在面板底部")
+
+    def test_click_emits_settings_requested(self) -> None:
+        pw, _folder, settings = self._panel()
+        got: list[str] = []
+        pw.settings_requested.connect(got.append)
+        settings[0].click()
+        self.assertEqual(got, [pw.cat.id])
+
+    def test_click_does_not_open_folder(self) -> None:
+        pw, _folder, settings = self._panel()
+        opened: list[str] = []
+        pw.open_folder_requested.connect(opened.append)
+        settings[0].click()
+        self.assertEqual(opened, [], "点面板设置不应该顺手打开文件夹")
+
+
 if __name__ == "__main__":
     unittest.main()

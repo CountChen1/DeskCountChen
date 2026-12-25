@@ -536,6 +536,7 @@ class AppController(QObject):
         pw.set_model(panel_model)
         pw.closed.connect(self._on_panel_closed)
         pw.open_folder_requested.connect(self._on_open_folder)
+        pw.settings_requested.connect(self._on_panel_settings_requested)
         pw.resized.connect(self._on_panel_resized)
         pw.grid.order_changed.connect(self._on_order_changed)
         pw.grid.launch_requested.connect(self._launch_entry)
@@ -1136,6 +1137,19 @@ class AppController(QObject):
             # 同样离开鼠标事件处理链（Shell 调用 + 它会抽消息队列）
             target = str(cat.dir_path(paths.DATA_ROOT))
             QTimer.singleShot(0, lambda p=target: self._do_launch(p))
+
+    def _on_panel_settings_requested(self, cat_id: str) -> None:
+        """面板右下角「面板设置」：关掉抽屉，再把该分类的设置浮窗拉起来。
+
+        先关面板（它常驻置顶，留着会挡住设置浮窗），延 60ms 等它隐完再弹设置，
+        避免两窗口在同一帧里抢焦点。
+        """
+        cid = str(cat_id or "")
+        if not cid:
+            return
+        logger.info("面板设置被点击: %s", cid)
+        self.close_panel()
+        QTimer.singleShot(60, lambda c=cid: self.open_icon_settings(c))
 
     def _on_panel_resized(self, cat_id: str, w: int, h: int) -> None:
         cat = self.cfg.find(cat_id)

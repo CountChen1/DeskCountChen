@@ -160,6 +160,7 @@ class PanelWindow(QWidget):
 
     closed = Signal(str)                    # cat_id
     open_folder_requested = Signal(str)     # cat_id
+    settings_requested = Signal(str)        # cat_id：右下角「面板设置」
     resized = Signal(str, int, int)         # cat_id, w, h
 
     def __init__(self, cat: CategoryConfig, item_px: int, icon_cache,
@@ -209,7 +210,12 @@ class PanelWindow(QWidget):
         self._title.setStyleSheet("font-weight: 600;")
         self._title.setFixedHeight(HEADER_H - 8)
 
-        # 底部入口：打开此文件夹
+        # 底部入口：面板设置（左）+ 打开此文件夹（右）
+        self._settings_btn = QPushButton("面板设置")
+        self._settings_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._settings_btn.setFixedHeight(26)
+        self._settings_btn.setToolTip("打开这个分类的面板设置（图标、文字、边框、风格）")
+
         self._folder_btn = QPushButton("打开此文件夹")
         self._folder_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._folder_btn.setFixedHeight(26)
@@ -217,6 +223,7 @@ class PanelWindow(QWidget):
         btn_row = QHBoxLayout()
         btn_row.setContentsMargins(0, 4, 0, 0)
         btn_row.addStretch(1)
+        btn_row.addWidget(self._settings_btn)
         btn_row.addWidget(self._folder_btn)
 
         m = 6 if cat.radius > 0 else 2
@@ -228,6 +235,7 @@ class PanelWindow(QWidget):
         layout.addLayout(btn_row)
 
         self._folder_btn.clicked.connect(self._on_open_folder)
+        self._settings_btn.clicked.connect(self._on_open_settings)
         # 编辑态标题提示：抖动之外唯一的文字反馈，同时让"Esc 退出"可被发现
         self.grid.edit_mode_changed.connect(self._on_grid_edit_mode_changed)
 
@@ -290,11 +298,13 @@ class PanelWindow(QWidget):
         # hover：深底 → 纯白（更亮），浅底 → 纯黑（更深）
         hover_fg = "#FFFFFF" if is_dark_bg else "#000000"
         self._title.setStyleSheet(f"font-weight: 600; color: {fg}; background: transparent;")
-        self._folder_btn.setStyleSheet(
+        _btn_qss = (
             "QPushButton { background: rgba(127,127,127,60); color: %s; "
             "border: none; border-radius: 5px; padding: 2px 12px; } "
             "QPushButton:hover { background: rgba(127,127,127,100); }" % fg
         )
+        self._folder_btn.setStyleSheet(_btn_qss)
+        self._settings_btn.setStyleSheet(_btn_qss)
         self.grid.set_hover_colors(fg, hover_fg)
 
     # -- 模型与定位 ----------------------------------------------------------
@@ -902,6 +912,10 @@ class PanelWindow(QWidget):
     def _on_open_folder(self) -> None:
         # 先发信号再关窗：controller 在直接连接的槽里同步完成 shell_open
         self.open_folder_requested.emit(self.cat.id)
+
+    def _on_open_settings(self) -> None:
+        """面板设置：先发信号，controller 负责关面板并拉起该分类的设置浮窗。"""
+        self.settings_requested.emit(self.cat.id)
 
     def _on_grid_edit_mode_changed(self, active: bool) -> None:
         """编辑态切换时更新标题：进入提示操作方式，退出恢复分类名。

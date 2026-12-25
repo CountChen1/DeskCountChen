@@ -92,6 +92,9 @@ SCALE_START = 0.94        # 出现时从 94% 缩放到 100%
 # 只拉长总时长、帧率不变 —— 所以是"更从容地展开"，不是"变卡"。
 FADE_IN_MS = 200
 FADE_OUT_MS = 80          # 关闭动画时长（可选）
+# 收起动画：把"展开"倒放一遍（100%→94% + 背景 alpha→0），所以时长与 FADE_IN_MS 相同、
+# 缓动取反（InCubic）。首次展开是从图标方向长出来，收起就往那个方向缩回去。
+COLLAPSE_MS = FADE_IN_MS
 BLUR_DOWNSCALE = 8        # 模糊降采样倍数（1/8 → 平滑放大）
 RECAPTURE_DEBOUNCE_MS = 150   # 几何变化后重新截屏的去抖
 
@@ -100,6 +103,8 @@ REASON_ESC = "esc"
 REASON_PROGRAMMATIC = "programmatic"
 # 外点检测的原因值（与 panel_watch 里保持一致；钉住时这类关闭要被忽略）
 REASON_CLICK_OUTSIDE = "click-outside"
+# 用户再点一次同一分类的桌面图标 → 主动收起（走倒放动画）
+REASON_TOGGLE = "toggle"
 
 # QWidget 的"尺寸自由"上限（Qt 用法：把 min/max 都设成它 = 解除固定尺寸）
 GRID_FLEX_MAX = 16777215
@@ -206,6 +211,11 @@ class PanelWindow(QWidget):
         self._last_blur_ms: float = 0.0
         self._final_geom = QRect()
         self._anim_start_geom = QRect()
+        # 展开时的缩放不动点：收起要"倒放"，必须往同一个点缩回去，所以存下来复用。
+        self._anim_origin: QPointF | None = None
+        # 收起动画是否已经跑完（几何那一段）；淡出与几何两段都完才真正 close。
+        self._collapse_geom_done: bool = True
+        self._collapse_fade_done: bool = True
         # 动画期间是否把网格钉在"展开后"的尺寸上（见 _freeze_grid_layout）
         self._grid_frozen = False
 
@@ -288,6 +298,12 @@ class PanelWindow(QWidget):
         self._fade_out_anim.setEasingCurve(QEasingCurve.Type.InCubic)
         self._fade_out_anim.valueChanged.connect(self._on_fade_value)
         self._fade_out_anim.finished.connect(self._on_fade_out_finished)
+        # 收起动画：几何 100%→94%（就是 _geom_anim 的倒放），单独一个动画对象，
+        # 免得和展开动画共用 start/end 值互相踩。
+        self._geom_out_anim = QPropertyAnimation(self, b"geometry", self)
+        self._geom_out_anim.setDuration(COLLAPSE_MS)
+        self._geom_out_anim.setEasingCurve(QEasingCurve.Type.InCubic)
+        self._geom_out_anim.finished.connect(self._on_geom_out_finished)
 
         self._recapture_timer = QTimer(self)
         self._recapture_timer.setSingleShot(True)
@@ -432,6 +448,7 @@ class PanelWindow(QWidget):
         self._backdrop_dirty = False
         self._backdrop = self._capture_backdrop()
         origin = self._scale_origin(anchor_rect)
+        self._anim_origin = QPointF(origin)
         self._anim_start_geom = scaled_rect(self._final_geom, origin, SCALE_START)
         # 先按最终尺寸把网格排好并钉住：缩放动画期间只让窗口长大，内容不再重排
         self._freeze_grid_layout()
@@ -536,7 +553,57 @@ class PanelWindow(QWidget):
     def _on_fade_out_finished(self) -> None:
         self._fade = 0.0
         self.update()
-        self.close()
+        self._collapse_fade_done = True
+        self._maybe_finish_collapse()
+
+    def _on_geom_out_finished(self) -> None:
+        """收起动画的几何段跑完：把几何对齐到缩放终点，等淡出段也完再关。"""
+        self._collapse_geom_done = True
+        self._maybe_finish_collapse()
+
+    def _maybe_finish_collapse(self) -> None:
+        if not self._closing:
+            self.close()
+            return
+        if self._collapse_geom_done and self._collapse_fade_done:
+            self.close()
+
+    def collapse_geom(self) -> None:
+        """收起时把几何从 100% 缩到 94%（展开动画的倒放）。
+
+        内容按**当前**尺寸先钉住再缩，所以动画期间只是被窗口边界裁掉，不会重排、
+        也不会半路冒滚动条——和展开那边同一套处理。
+        基准取"此刻的几何"而不是 ``_final_geom``：用户可能拖过边框改过大小，
+        拿开面板时的旧矩形当基准会先跳一下再缩。
+        """
+        base = QRect(self.geometry())
+        origin = self._anim_origin
+        if origin is None or not base.contains(origin.toPoint()):
+            origin = QPointF(base.center())
+        end = scaled_rect(base, origin, SCALE_START)
+        if base == end:
+            self._collapse_geom_done = True
+            return
+        self._freeze_grid_current()
+        self._geom_out_anim.stop()
+        self._geom_out_anim.setStartValue(base)
+        self._geom_out_anim.setEndValue(end)
+        self._geom_out_anim.start()
+
+    def _freeze_grid_current(self) -> None:
+        """把网格钉在**当前**尺寸上（收起动画专用，不改窗口几何）。"""
+        if self._grid_frozen:
+            return
+        layout = self.layout()
+        if layout is not None:
+            layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+            layout.activate()
+        size = self.grid.size()
+        if size.width() <= 0 or size.height() <= 0:
+            return
+        self.grid.lock_scroll_indicator(True)
+        self.grid.setFixedSize(size)
+        self._grid_frozen = True
 
     @property
     def fade(self) -> float:
@@ -676,7 +743,10 @@ class PanelWindow(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         # 缩放动画期间关掉平滑缩放：底图每帧都要按当前 rect 拉伸一次，
         # 双线性重采样在 60fps 下是实打实的开销，而且 94%→100% 的差别肉眼难辨。
-        animating = self._geom_anim.state() == QPropertyAnimation.State.Running
+        animating = (
+            self._geom_anim.state() == QPropertyAnimation.State.Running
+            or self._geom_out_anim.state() == QPropertyAnimation.State.Running
+        )
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, not animating)
         p.setOpacity(self._fade)   # painter 级透明度：只影响背景层，不影响子控件
         r = float(self.cat.radius)
@@ -741,11 +811,20 @@ class PanelWindow(QWidget):
         self._watch.stop()
         self._fade_anim.stop()
         if self._fade > 0.05:
+            # 收起＝展开的倒放：几何 100%→94% 与背景 alpha→0 同时跑，
+            # 两段都完才真正 close。收起时长用 COLLAPSE_MS（与展开同长），
+            # 不用原来那个 80ms —— 否则背景早就透明了，几何还在缩，等于白缩。
             self._fade_out_anim.stop()
+            self._fade_out_anim.setDuration(COLLAPSE_MS)
             self._fade_out_anim.setStartValue(float(self._fade))
             self._fade_out_anim.setEndValue(0.0)
+            self._collapse_fade_done = False
+            self._collapse_geom_done = False
             self._fade_out_anim.start()
+            self.collapse_geom()
         else:
+            self._collapse_fade_done = True
+            self._collapse_geom_done = True
             self.close()
 
     def _panel_rect(self) -> QRect:
@@ -1025,7 +1104,8 @@ class PanelWindow(QWidget):
     def closeEvent(self, event) -> None:  # noqa: N802
         self._watch.stop()               # 定时器绝不能泄漏
         self._recapture_timer.stop()
-        for anim in (self._geom_anim, self._fade_anim, self._fade_out_anim):
+        for anim in (self._geom_anim, self._geom_out_anim,
+                     self._fade_anim, self._fade_out_anim):
             anim.stop()
         reason = self.close_reason or REASON_PROGRAMMATIC
         logger.info("面板已关闭（原因=%s）: %s", reason, self.cat.id)

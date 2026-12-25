@@ -63,7 +63,7 @@ from app.icon_provider import IconCache
 from app.panel_model import PanelModel
 from app.win32 import input_watch, recycle, window_ops
 from app.windows import menus
-from app.windows.panel_window import PanelWindow
+from app.windows.panel_window import REASON_TOGGLE, PanelWindow
 from app.windows.settings_dialog import SettingsDialog
 
 logger = logging.getLogger(__name__)
@@ -518,7 +518,8 @@ class AppController(QObject):
         self._icon_press_snapshot = None
         active_at_press = snapshot[1] if snapshot is not None and snapshot[0] == cat_id else None
         if active_at_press == cat_id:
-            self.close_panel()
+            # 用户主动收起：要看到"展开的倒放"（缩回去）
+            self.close_panel(animate=True)
             return
         anchor = None
         if self.desktop_icons is not None:
@@ -607,13 +608,25 @@ class AppController(QObject):
         point = anchor if anchor is not None else QCursor.pos()
         return QRect(point.x(), point.y(), 1, 1)
 
-    def close_panel(self) -> None:
-        """关闭面板并停止目录监听（幂等）。"""
+    def close_panel(self, animate: bool = False) -> None:
+        """关闭面板并停止目录监听（幂等）。
+
+        Args:
+            animate: True 时走面板自己的收起动画（100%→94% + 淡出，展开的倒放）。
+                只有"用户主动收起"才传 True（再点一次同一个桌面图标）。
+                **切换图标时绝不能传 True**：那时旧面板要立刻消失，新面板同时在
+                展开，两块一起动会看到两片面片互飞（用户明确要求这段过渡不变）。
+        """
         pw, cat_id = self.panel, self.active_cat_id
-        self.panel = None
-        self.active_cat_id = None
         if pw is None:
             return
+        if animate and pw.isVisible():
+            # 交给面板走动画；真正关掉后由 closed → _on_panel_closed 统一收尾
+            logger.info("收起面板（倒放动画）: %s", cat_id)
+            pw.close_with_reason(REASON_TOGGLE)
+            return
+        self.panel = None
+        self.active_cat_id = None
         try:
             pw.closed.disconnect(self._on_panel_closed)
         except (RuntimeError, TypeError):

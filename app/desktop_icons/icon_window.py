@@ -186,9 +186,13 @@ class IconWindow(QWidget):
         self._drop_active = False
         self._resize_edge = ""
         self._hover_edge = ""                # 悬停中的缩放边框（高亮反馈）
-        # 悬停抬起动效：0 = 原位，1 = 抬到最高。只改绘制，不动窗口几何，
-        # 这样图标位置、槽位、拖拽命中全都不受影响（位置绝不能自己动）。
+        # 悬停抬起动效：0 = 原位，1 = 抬到底。抬起时会先把窗口往上长一截
+        # （见 _grow_up），绘制按"长出来的量"往下补，静止位置纹丝不动。
         self._hover_t = 0.0
+        self._lift_span = 0.0        # 本次悬停一共抬多少像素
+        self._lift_grown = 0.0       # 已经往上长出来的窗口像素
+        self._lift_geometry_callback: Callable[..., None] | None = None
+        self._geometry_busy = False  # 自己 setGeometry 期间别当成"外部改了几何"
         self._lift_anim: QVariantAnimation | None = None
         # 窗口式缩放：起始外框（全局逻辑坐标）+ 按下点在"未旋转边框坐标系"里的位置
         self._resize_start = QRect()
@@ -350,7 +354,7 @@ class IconWindow(QWidget):
             self._hover_edge = ""
             self._refresh()
         # 抬起动效也一起归位：弹窗/换布局时不能把图标停在半空中
-        self._set_hover_lift_now(0.0)
+        self._reset_lift()
 
     # ---------------------------------------------------------------- 悬停抬起
 
@@ -358,12 +362,105 @@ class IconWindow(QWidget):
         """当前抬起进度（0 = 原位，1 = 抬到底）；给测试和排查用。"""
         return float(self._hover_t)
 
+    def _rest_size(self) -> tuple[int, int]:
+        """"没抬起来时"的窗口尺寸（悬停时窗口会比它高出一截）。"""
+        if self._lift_grown > 0 and self._w > 1 and self._h > 1:
+            return int(self._w), int(self._h)
+        return self.width(), self.height()
+
+    def _lift_span_px(self) -> float:
+        """本次悬停实际要抬多少像素（不超过常量、不超过高度的 18%、不超过头顶空间）。"""
+        _w, rest_h = self._rest_size()
+        return min(HOVER_LIFT_PX, max(0.0, rest_h * 0.18), self._lift_room())
+
     def _hover_lift_px(self) -> float:
-        """当前应该抬起多少像素（按面板高度收敛，极矮的图标不至于抬飞）。"""
-        if self._hover_t <= 0.0:
+        """当前已经抬起来的像素（给绘制用）。"""
+        self._validate_lift_geometry()
+        if self._hover_t <= 0.0 or self._lift_span <= 0.0:
             return 0.0
-        span = min(HOVER_LIFT_PX, max(0.0, self.height() * 0.18))
-        return span * float(self._hover_t)
+        return float(self._lift_span) * float(self._hover_t)
+
+    def _validate_lift_geometry(self) -> None:
+        """外部把窗口尺寸改掉了（缩放预览 / 换布局）就放弃这次抬起，别画歪。"""
+        if self._lift_grown <= 0:
+            return
+        want_h = max(1, int(self._h)) + int(self._lift_grown)
+        if self.width() != max(1, int(self._w)) or self.height() != want_h:
+            self._release_lift_state()
+
+    def _lift_room(self) -> float:
+        """头顶还剩多少空间能往上长：不能长到屏幕外面去。"""
+        top = 0
+        screen = None
+        try:
+            from PySide6.QtGui import QGuiApplication
+
+            screen = QGuiApplication.screenAt(QPoint(int(self._base_gx), int(self._base_gy)))
+        except Exception:  # noqa: BLE001 - 拿不到屏就当上边界是 0
+            screen = None
+        if screen is not None:
+            top = screen.geometry().top()
+        return float(max(0.0, int(self._base_gy) - int(top)))
+
+    def _place_for_lift(self, gx: int, gy: int, w: int, h: int) -> None:
+        """把窗口（含长出来的那一截）摆到指定几何；嵌入桌面时同步交给 overlay 走 Win32。"""
+        rect = QRect(int(gx), int(gy), int(w), int(h))
+        self._geometry_busy = True
+        try:
+            if self._use_qt_geometry:
+                self.setGeometry(rect)
+            else:
+                # 嵌入态位置由 Win32 定，这里先让 Qt 侧尺寸/坐标跟上（重绘按它画）
+                self.setGeometry(rect)
+            callback = self._lift_geometry_callback
+            if callback is not None:
+                callback(self._cat_id, rect.x(), rect.y(), rect.width(), rect.height())
+        finally:
+            self._geometry_busy = False
+        self._update_mask()
+
+    def _grow_up(self, amount: float) -> None:
+        """把窗口往上长 amount 像素（给"整块上浮"腾头顶空间）。
+
+        为什么要长：窗口高度就是边框高度，内容往上顶会被窗口裁掉（上边框线会
+        整条消失）。往上长出同样的量、内容按同样量往下补，静止位置一丝不变；
+        抬起来时整块（边框 + 图标 + 文字）就是刚体平移，四个方向的文字一起飘。
+        """
+        if self._shape != "rounded":
+            return
+        px = int(round(amount))
+        if px <= 0 or self._lift_grown > 0:
+            return
+        self._lift_grown = float(px)
+        self._place_for_lift(int(self._base_gx), int(self._base_gy) - px,
+                             max(1, int(self._w)), max(1, int(self._h)) + px)
+        self.update()
+
+    def _ungrow(self) -> None:
+        """把"往上长出来的那截"收回去，几何回到用户摆的那个位置（分毫不差）。"""
+        if self._lift_grown <= 0:
+            return
+        self._lift_grown = 0.0
+        self._place_for_lift(int(self._base_gx), int(self._base_gy),
+                             max(1, int(self._w)), max(1, int(self._h)))
+        self.update()
+
+    def _release_lift_state(self) -> None:
+        """只把抬起状态归零、不发几何（随后外部会写正确的几何）。"""
+        if self._lift_anim is not None:
+            self._lift_anim.stop()
+        self._hover_t = 0.0
+        self._lift_span = 0.0
+        self._lift_grown = 0.0
+
+    def _reset_lift(self) -> None:
+        """立刻归零（进度、抬起量、长出来的几何全部还原）。"""
+        if self._lift_anim is not None:
+            self._lift_anim.stop()
+        self._hover_t = 0.0
+        self._lift_span = 0.0
+        self._ungrow()
+        self.update()
 
     def _ensure_lift_anim(self) -> QVariantAnimation:
         if self._lift_anim is None:
@@ -371,6 +468,7 @@ class IconWindow(QWidget):
             anim.setDuration(HOVER_LIFT_MS)
             anim.setEasingCurve(QEasingCurve.Type.OutCubic)
             anim.valueChanged.connect(self._on_lift_value)
+            anim.finished.connect(self._on_lift_finished)
             self._lift_anim = anim
         return self._lift_anim
 
@@ -381,10 +479,36 @@ class IconWindow(QWidget):
             return
         self.update()
 
+    def _on_lift_finished(self) -> None:
+        """落回原位后把那截"长出来的窗口"收掉：视觉位置不变，几何干净。"""
+        if self._hover_t <= 0.001:
+            if self._lift_grown > 0:
+                self._ungrow()
+            self._lift_span = 0.0
+            self.update()
+
+    def _prepare_lift_span(self) -> None:
+        """决定这次抬多少、并把窗口往上长好（圆环没有方框可长，只记像素）。"""
+        if self._lift_span > 0.0:
+            return
+        if self._shape == "rounded":
+            self._grow_up(self._lift_span_px())
+            self._lift_span = float(self._lift_grown)
+        else:
+            _w, rest_h = self._rest_size()
+            self._lift_span = min(HOVER_LIFT_PX, max(0.0, rest_h * 0.18))
+
     def _animate_lift(self, target: float) -> None:
         """把抬起进度缓动到 target（已在目标值就什么都不做）。"""
         target = 1.0 if target >= 0.5 else 0.0
+        if target > 0.0:
+            self._prepare_lift_span()
+            if self._lift_span <= 0.0:
+                # 头顶没空间（贴在屏幕最上沿）就干脆不抬，绝不把上边框裁掉
+                return
         if abs(self._hover_t - target) < 0.001:
+            if target <= 0.0:
+                self._on_lift_finished()
             return
         anim = self._ensure_lift_anim()
         anim.stop()
@@ -393,13 +517,14 @@ class IconWindow(QWidget):
         anim.start()
 
     def _set_hover_lift_now(self, value: float) -> None:
-        """立刻把抬起进度设成某值（不走动画）。"""
+        """立刻把抬起进度设成某值（不走动画）；压平交互前用。"""
+        if value <= 0.0:
+            self._reset_lift()
+            return
         if self._lift_anim is not None:
             self._lift_anim.stop()
-        try:
-            self._hover_t = max(0.0, min(1.0, float(value)))
-        except (TypeError, ValueError):
-            self._hover_t = 0.0
+        self._prepare_lift_span()
+        self._hover_t = 1.0
         self.update()
 
     def enterEvent(self, ev) -> None:  # noqa: N802
@@ -507,6 +632,9 @@ class IconWindow(QWidget):
         return min_w, max_w, min_h, max_h
 
     def set_placement(self, gx: int, gy: int, w: int, h: int) -> None:
+        # 槽位尺寸/位置要重排了：把悬停抬起时"长出来的那截"先收掉，
+        # 否则下面按新尺寸摆的时候会多出几像素，位置就飘了。
+        self._release_lift_state()
         self._base_gx, self._base_gy = int(gx), int(gy)
         self._last_gx, self._last_gy = int(gx), int(gy)
         self._w, self._h = max(1, int(w)), max(1, int(h))
@@ -528,6 +656,10 @@ class IconWindow(QWidget):
         """缩放预览回调 ``(cat_id, x, y, w, h)``，由 overlay 处理嵌入窗口几何。"""
         self._geometry_callback = callback
 
+    def set_lift_geometry_callback(self, callback) -> None:
+        """悬停抬起时"长高"的几何同步回调，由 overlay 交给 Win32 落位。"""
+        self._lift_geometry_callback = callback
+
     def set_draggable(self, enabled: bool) -> None:
         """是否允许拖动；由“锁定布局”开关决定，与布局模式无关。"""
         self._draggable = bool(enabled)
@@ -538,6 +670,12 @@ class IconWindow(QWidget):
     def resizeEvent(self, ev) -> None:  # noqa: N802
         super().resizeEvent(ev)
         self._update_mask()
+
+    def hideEvent(self, ev) -> None:  # noqa: N802
+        """藏起来之前把"长出来的那截"收回去，免得下次显出来比原位高一截。"""
+        super().hideEvent(ev)
+        if self._lift_grown > 0:
+            self._reset_lift()
 
     # -- 旋转几何 -----------------------------------------------------------
 
@@ -552,7 +690,9 @@ class IconWindow(QWidget):
         rotation = float(self._rotation or 0.0)
         if not rotation:
             return QTransform()
-        w, h = float(self.width()), float(self.height())
+        # 用"没抬起来时的尺寸"算：悬停时窗口会往上长一截，那个多出来的高度
+        # 不参与旋转收缩，否则悬停一瞬间图标会缩一圈。
+        w, h = (float(v) for v in self._rest_size())
         if w < 2 or h < 2:
             return QTransform()
         rad = math.radians(rotation)
@@ -568,6 +708,10 @@ class IconWindow(QWidget):
 
     def _map_to_local(self, pos: QPoint) -> QPoint:
         """把鼠标坐标逆变换回"未旋转"的单元坐标系（边框命中测试用）。"""
+        # 悬停时内容整体被下补了 offset（窗口往上长出来的那截），先把这层位移去掉
+        offset = max(0.0, float(self._lift_grown) - self._hover_lift_px())
+        if offset > 0.01:
+            pos = QPoint(pos.x(), int(round(pos.y() - offset)))
         transform = self._rotation_transform()
         if transform.isIdentity():
             return pos
@@ -657,7 +801,9 @@ class IconWindow(QWidget):
         否则旋转过的图标永远摸不到缩放边框。
         """
         pos = self._map_to_local(pos)
-        rect = self.rect()
+        # 用"没抬起来时"的边框尺寸判定：悬停时窗口会往上长一截，那截不算边框
+        rest_w, rest_h = self._rest_size()
+        rect = QRect(0, 0, max(1, rest_w), max(1, rest_h))
         margin = max(2, min(RESIZE_MARGIN_PX, min(rect.width(), rect.height()) // 4))
         left = pos.x() <= margin
         right = pos.x() >= rect.width() - margin
@@ -756,6 +902,9 @@ class IconWindow(QWidget):
 
     def mousePressEvent(self, ev) -> None:  # noqa: N802
         if ev.button() == Qt.MouseButton.LeftButton:
+            # 先把自己摆回"没抬起来"的实位（视觉上完全不动，长出来的那截收回、
+            # 内容跟着补偿），这样后面的缩放/拖动算的窗口尺寸就是真实边框尺寸。
+            self._set_hover_lift_now(0.0)
             self._pressed = True
             self._press_global = self._mouse_global(ev)
             self._last_gx, self._last_gy = self._base_gx, self._base_gy
@@ -782,9 +931,9 @@ class IconWindow(QWidget):
             else:
                 self._mode = "drag"
                 self._dragging = False
-            # 开始交互就把"抬起"收回去：拖动/缩放/旋转时内容必须贴着实位走，
-            # 半浮着会让用户觉得手指点偏了、落点也看着不对。
-            self._set_hover_lift_now(0.0)
+            # 开始交互就把"抬起"收回去（前面已收回，这里只是兜底保证贴着实位走）
+            if self._hover_t > 0.0 or self._lift_grown > 0.0:
+                self._set_hover_lift_now(0.0)
             self.pressed.emit(self.cat_id)
         ev.accept()
 
@@ -1032,20 +1181,20 @@ class IconWindow(QWidget):
             painter.end()
             return
 
-        # 悬停抬起：整块（边框 + 图标 + 文字）往上浮一点点。窗口几何一动不动
-        # —— 位置是用户亲手摆的，动窗口会让图标真的移位、还会在边缘反复触发
-        # 进入/离开。窗口高度就是边框高度，内容往上顶会被裁掉，所以做法是：
-        # 顶边钉住不动，把绘制框的高度收掉 lift，边框、图标、文字一起在这个
-        # 变矮的框里重新排 —— 底边上移、图标与文字整体上浮，宽高不变形。
+        # 悬停抬起：整块（边框 + 图标 + 文字）当刚体往上平移，四个方向的文字
+        # 都跟着一起飘。窗口悬停时已经往上长高了 _lift_grown 像素（_grow_up），
+        # 这里把这一截补回去：静止时内容落在用户摆的原位，抬起来时内容顶到
+        # 窗口最上沿 —— 全程完整，上边框线不会被裁。
         lift = self._hover_lift_px()
-        frame_box = rect
-        if lift > 0.5 and self._shape == "rounded":
-            short_h = max(2, int(round(rect.height() - lift)))
-            frame_box = QRect(0, 0, rect.width(), short_h)
-        elif lift > 0.01:
-            # 圆环扇形 / 中心圆没有"方框"可收：按底边为基准整体缩一点再上移，
-            # 视觉效果一样是轻轻浮起，半径仍是圆的不会变扁。
-            w, h = float(rect.width()), float(rect.height())
+        offset = max(0.0, float(self._lift_grown) - lift)
+        rest_w, rest_h = self._rest_size()
+        frame_box = QRect(0, 0, max(1, rest_w), max(1, rest_h))
+        if offset > 0.01:
+            painter.translate(0.0, offset)
+        elif lift > 0.01 and self._shape != "rounded":
+            # 圆环扇形 / 中心圆没有方框可长（几何由半径算出来），改用以底边为
+            # 基准统一缩放 + 上移的等效做法：半径仍是正圆，不会变扁。
+            w, h = float(frame_box.width()), float(frame_box.height())
             scale = max(0.5, (h - lift) / h)
             painter.translate(0.0, -lift)
             painter.translate(w / 2.0, h)

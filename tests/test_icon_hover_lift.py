@@ -1,13 +1,16 @@
 """悬停抬起动效：鼠标停在图标上，整块（边框 + 图标 + 文字）轻轻往上一浮。
 
 用户口径："鼠标悬停在某个图标上，图标一整个边框区域就向上移动一点点，
-看上去就像图标向上移动了。"
+看上去就像图标向上移动了。"；以及后续补充："文字排在左边/右边一列时会跟着
+一起飘，排在上方/下方一排时又不飘 —— 要么全都飘，要么全都不飘。"
 
-实现约束（这些才是测试真正要守的东西）：
-- **只动绘制，不动窗口几何**：图标位置是用户亲手摆的，动窗口会挪位置、
-  还会让悬停命中在边缘反复失效（浮起来→鼠标出界→落回去→又入界）。
-- 窗口高度就是图标框高度，内容往上顶会被裁掉，所以抬多少就往下缩多少，
-  顶边永远不出界。
+最终实现（这些才是测试真正要守的东西）：
+- **整块刚体平移**：悬停时先把窗口往上长一截（_grow_up），绘制再按同样量往下补。
+  静止位置一丝不变；抬起来时边框、图标、文字作为一块整体上移，四个方向的文字
+  位移量必须完全一致。
+- 为什么要长窗口：窗口高度就是边框高度，内容往上顶会被窗口裁掉（上边框线整条
+  消失）。长了空间才够，"整块上浮"才是刚体。
+- 头顶没空间（图标贴着屏幕最上沿）就不抬，绝不以裁掉边框为代价。
 - 拖动 / 缩放 / 旋转期间必须压平：内容得贴着实位走，否则像点偏了。
 """
 
@@ -47,7 +50,8 @@ def _cat(cat_id: str = "cat_hover", label: str = "影音娱乐"):
 
 def _window(width: int = 96, height: int = 96, bg: str = "glass") -> IconWindow:
     win = IconWindow(_cat(), RedCache(), 64)
-    win.set_placement(0, 0, width, height)
+    # 摆到屏幕中间偏下：抬起要往上长窗口，贴着屏幕最上沿（y=0）是没空间的
+    win.set_placement(300, 300, width, height)
     win.resize(width, height)
     win.set_background(bg, "#2B3038", 85)
     win.set_label_color("#FFFFFF")
@@ -114,8 +118,8 @@ class HoverLiftAnimationTests(unittest.TestCase):
         win._set_hover_lift_now(1.0)  # noqa: SLF001
         self.assertAlmostEqual(win._hover_lift_px(), HOVER_LIFT_PX, places=3)  # noqa: SLF001
 
-    def test_window_geometry_never_moves(self) -> None:
-        """位置是用户亲手摆的：抬起动效绝不能动窗口几何。"""
+    def test_window_grows_on_hover_and_restores_exactly(self) -> None:
+        """位置是用户亲手摆的：抬起时只临时往上长，离开后必须分毫不差地摆回去。"""
         win = _window()
         self.addCleanup(win.deleteLater)
         win.show()
@@ -123,23 +127,85 @@ class HoverLiftAnimationTests(unittest.TestCase):
         before = (win.x(), win.y(), win.width(), win.height())
         win.enterEvent(_enter_event())
         _pump(HOVER_LIFT_MS / 1000.0 * 2.0)
+        span = int(round(win._hover_lift_px()))  # noqa: SLF001
+        self.assertGreaterEqual(span, 3, "应该真的往上长出一截")
+        self.assertEqual(win.y(), before[1] - span)
+        self.assertEqual(win.height(), before[3] + span)
+        self.assertEqual(win.width(), before[2])
+        win.leaveEvent(_leave_event())
+        _pump(HOVER_LIFT_MS / 1000.0 * 2.0)
+        self.assertEqual((win.x(), win.y(), win.width(), win.height()), before)
+
+    def test_no_lift_when_flush_to_screen_top(self) -> None:
+        """贴着屏幕最上沿（头顶没空间）就不抬，绝不靠裁掉上边框来"实现"上浮。"""
+        win = _window()
+        self.addCleanup(win.deleteLater)
+        win.set_placement(0, 0, 96, 96)
+        win.show()
+        QApplication.processEvents()
+        before = (win.x(), win.y(), win.width(), win.height())
+        win.enterEvent(_enter_event())
+        _pump(HOVER_LIFT_MS / 1000.0 * 2.0)
+        self.assertEqual(win._hover_lift_px(), 0.0)  # noqa: SLF001
         self.assertEqual((win.x(), win.y(), win.width(), win.height()), before)
 
 
 class HoverLiftPixelsTests(unittest.TestCase):
+    def _transparent(self, win: IconWindow, side: str) -> None:
+        """只留图标和文字、去掉背景与边框，方便干净地量"内容"像素。"""
+        win.set_background("transparent", "#2B3038", 0)
+        win.set_borderless(True)
+        win.set_label_side(side)
+
+    def _content_box(self, win: IconWindow) -> tuple[int, int]:
+        """内容在屏幕坐标系里的（最上, 最下）像素行。"""
+        image = _render(win)
+        top, bottom = _opaque_rows(image, threshold=40)
+        return win.y() + top, win.y() + bottom
+
+    def test_all_four_label_sides_float_by_the_same_amount(self) -> None:
+        """用户口径："要么文字全都飘，要么全都不飘" —— 这里锁死"全都飘"且量一致。"""
+        deltas = {}
+        for side in ("top", "bottom", "left", "right"):
+            with self.subTest(side=side):
+                win = _window()
+                self.addCleanup(win.deleteLater)
+                self._transparent(win, side)
+                win._set_hover_lift_now(0.0)  # noqa: SLF001
+                flat_top, flat_bottom = self._content_box(win)
+                span = int(round(win._lift_span_px()))  # noqa: SLF001
+                win._set_hover_lift_now(1.0)  # noqa: SLF001
+                lifted_top, lifted_bottom = self._content_box(win)
+                deltas[side] = (flat_top - lifted_top, flat_bottom - lifted_bottom)
+                # 整块刚体上移：上下边同时上移 span 像素
+                self.assertAlmostEqual(flat_top - lifted_top, span, delta=1)
+                self.assertAlmostEqual(flat_bottom - lifted_bottom, span, delta=1)
+        amounts = {v[0] for v in deltas.values()}
+        self.assertEqual(len(amounts), 1, f"四个方向的上浮量必须一致，实际 {deltas}")
+
     def test_content_moves_up_and_leaves_bottom_gap(self) -> None:
         win = _window()
         self.addCleanup(win.deleteLater)
         win._set_hover_lift_now(0.0)  # noqa: SLF001
-        flat_top, flat_bottom = _opaque_rows(_render(win))
+        _t, flat_bottom = self._content_box(win)
         win._set_hover_lift_now(1.0)  # noqa: SLF001
-        lifted_top, lifted_bottom = _opaque_rows(_render(win))
+        image = _render(win)
+        lifted_top, lifted_bottom = _opaque_rows(image)
         # 顶边不出界（被窗口裁掉就是 bug）
         self.assertGreaterEqual(lifted_top, 0)
-        self.assertLessEqual(lifted_top, flat_top, "抬起后顶边不能更低")
         # 整体上浮：底边明显往上收，底部露出桌面
+        lifted_bottom += win.y()
         self.assertLess(lifted_bottom, flat_bottom, "抬起后底边应该上移")
         self.assertGreaterEqual(flat_bottom - lifted_bottom, 3)
+
+    def test_top_border_survives_the_lift(self) -> None:
+        """上边框线不能被窗口裁掉：抬到顶时第 0/1 行必须有内容。"""
+        win = _window()
+        self.addCleanup(win.deleteLater)
+        win._set_hover_lift_now(1.0)  # noqa: SLF001
+        image = _render(win)
+        self.assertGreater(image.pixelColor(image.width() // 2, 0).alpha(), 24)
+        self.assertGreater(image.pixelColor(image.width() // 2, 1).alpha(), 24)
 
     def test_paint_survives_all_shapes(self) -> None:
         for shape in ("rounded", "ring_sector", "center"):

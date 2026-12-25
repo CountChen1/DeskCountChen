@@ -854,6 +854,7 @@ class DesktopIconOverlay(QObject):
             window.files_dropped.connect(self.category_files_dropped.emit)
             window.set_move_callback(self._on_drag_preview)
             window.set_geometry_callback(self._on_resize_preview)
+            window.set_lift_geometry_callback(self._on_lift_geometry)
             self._install_expose_recovery(window)
             self.windows[cat_id] = window
         else:
@@ -924,6 +925,24 @@ class DesktopIconOverlay(QObject):
         elif window._use_qt_geometry:
             window.move(gx, gy)
         window._refresh()
+
+    def _on_lift_geometry(self, cat_id: str, x: int, y: int, w: int, h: int) -> None:
+        """悬停抬起时窗口临时往上长高：嵌入桌面就把这块几何交给 Win32 落位。
+
+        这只是视觉用的临时几何，不写配置、不进缩放预览记录；松手/移开后
+        IconWindow 自己会按 ``_base_gx/_base_gy/_w/_h`` 精确摆回去。
+        """
+        window = self.windows.get(cat_id)
+        if window is None:
+            return
+        if self._embedded and getattr(window, "_layer_entered", False):
+            try:
+                DesktopHost.place_child(
+                    int(window.winId()), self._host or 0,
+                    int(x), int(y), int(w), int(h), self._dpr_for(x, y),
+                )
+            except Exception:  # noqa: BLE001 - 落位失败就靠 Qt 侧几何，不影响功能
+                pass
 
     def _on_resize_preview(self, cat_id: str, x: int, y: int, w: int, h: int) -> None:
         """缩放过程中的实时几何预览（嵌入桌面时走 Win32）。"""
